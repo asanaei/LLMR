@@ -7,18 +7,20 @@
 llm_local_ready(model = NULL, dir = llm_local_dir())
 }
 \arguments{
-\item{model}{A model name, or \code{NULL} to ask about the server alone.}
+\item{model}{A model name or Hugging Face address. Use \code{NULL} to check the
+server alone.}
 
 \item{dir}{The local model directory; see \code{\link[=llm_local_dir]{llm_local_dir()}}.}
 }
 \value{
-\code{TRUE} or \code{FALSE}.
+\code{TRUE} if the requested files are present and no trial is pending
+or failed. Otherwise \code{FALSE}.
 }
 \description{
-Reports, without any network request, whether the llama.cpp server and
-(when named) a model are installed, so code can run local-model steps only
+Checks whether the llama.cpp server and, if named, a model are installed
+without making a network request. This lets code run local-model steps only
 where \code{\link[=llm_local_install]{llm_local_install()}} has been run.
 }
 \examples{
-llm_local_ready("smollm2-135m")
+llm_local_ready("smollm2-360m")
 }

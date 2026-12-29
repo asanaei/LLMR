@@ -2,25 +2,25 @@
 % Please edit documentation in R/personas.R
 \name{llm_validate_persona_frame}
 \alias{llm_validate_persona_frame}
-\title{Check that a data frame follows the persona contract}
+\title{Check a persona data frame}
 \usage{
 llm_validate_persona_frame(x, verbose = FALSE)
 }
 \arguments{
 \item{x}{A candidate persona data frame.}
 
-\item{verbose}{Logical; if \code{TRUE}, report which optional attributes are present.}
+\item{verbose}{Logical; if \code{TRUE}, report which optional attributes are
+present.}
 }
 \value{
 \code{TRUE} invisibly if \code{x} is a usable persona frame; otherwise it raises
 an error.
 }
 \description{
-Verifies the minimum a persona frame needs: it is a data frame with at least
-one row. It also reports, via a message when \code{verbose}, whether the optional
-\code{dictionary} and \code{demographic_fields} attributes are present. It is tolerant:
-a frame without those attributes is still usable (handles stand in for
-questions, and demographics are guessed from common names).
+Checks that \code{x} is a data frame with at least one row. When \code{verbose} is
+\code{TRUE}, it reports whether the optional \code{dictionary} and
+\code{demographic_fields} attributes are present. If they are absent, LLMR
+uses column names for questions and recognizes common demographic names.
 }
 \seealso{
 \code{\link[=llm_persona_split]{llm_persona_split()}}, \link{anes_2024_personas}.

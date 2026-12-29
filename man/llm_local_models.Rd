@@ -15,12 +15,10 @@ pretrained model without instruction tuning), \code{size_mb}, \code{license},
 \code{languages}, \code{installed}, \code{source} (repository and commit), and \code{note}.
 }
 \description{
-Lists the models that \code{\link[=llm_local_install]{llm_local_install()}} can download by name, with
-their kind (\code{"chat"} or \code{"embedding"}), size, license, language coverage,
-and whether they are installed. Every entry is pinned to one file at one
-commit of its Hugging Face repository and verified by its sha256 after
-download. Models added with \code{\link[=llm_local_model]{llm_local_model()}} appear as well once
-installed.
+Lists models available by name and models installed by address or with
+\code{\link[=llm_local_model]{llm_local_model()}}. Each download has a fixed version and checksum.
+You can keep using an installed model even if its file comes from a
+third party. To download that file again, supply its address.
 }
 \examples{
 llm_local_models()

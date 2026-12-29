@@ -7,7 +7,13 @@
 llm_batch_submit(config, messages, state_path = NULL)
 }
 \arguments{
-\item{config}{An \link{llm_config} for a generative model.}
+\item{config}{An \link{llm_config} for a generative model. Its \code{timeout}
+limits each HTTP request. The job can keep running on the provider's
+server after a request ends. The job keeps your \code{api_url} or
+\code{base_url} for every batch operation. Supply a URL ending in
+\verb{/chat/completions}, \verb{/responses}, \verb{/messages} or a Gemini model
+operation such as \verb{/models/MODEL:generateContent}.
+LLMR rejects ambiguous URLs before uploading data.}
 
 \item{messages}{An unnamed character vector (each element becomes one
 request's user message); a named character vector like
@@ -16,63 +22,59 @@ with one element per request, where each element is any messages form
 accepted by \code{\link[=call_llm]{call_llm()}}. Multimodal file parts are not supported in
 batch jobs.}
 
-\item{state_path}{Optional file path; when given, the job object is also
-saved there as RDS (and the path is remembered for convenience).}
+\item{state_path}{An optional file path for saving the job as RDS.
+Use an environment variable for the key. LLMR refuses to save a
+config that holds a literal key.}
 }
 \value{
-An \code{llmr_batch_job} object.
+An \code{llmr_batch_job} with draw numbers and
+\code{adjustments} in submission order. It also holds the endpoint, declared
+schemas and simple settings such as temperature. It omits messages,
+hooks and unrecognized text.
 }
 \description{
-Provider batch APIs run large jobs asynchronously at a reduced price
-(typically half) in exchange for delayed delivery (minutes up to 24 hours).
-\code{llm_batch_submit()} packages one request per element of \code{messages} and
-submits the job; \code{\link[=llm_batch_status]{llm_batch_status()}} polls it; \code{\link[=llm_batch_fetch]{llm_batch_fetch()}}
-retrieves results as a tidy tibble aligned with the inputs.
+Use a batch for replies that may take longer than one HTTP request
+allows. The provider runs the job on its servers. Some providers charge
+less per token for batch requests. Use \code{\link[=llm_batch_status]{llm_batch_status()}} to check the
+job and \code{\link[=llm_batch_fetch]{llm_batch_fetch()}} to get the results in submission order.
 }
 \details{
-Supported providers: \code{"openai"} and \code{"groq"} (Files + Batches protocol),
-\code{"anthropic"} (Message Batches), and \code{"gemini"} (\code{batchGenerateContent}
-with inline requests; developer API, not Vertex). All request-shaping
-features of \code{\link[=llm_config]{llm_config()}} apply: sampling parameters, structured output,
-tools, and hooks shape each request exactly as a live \code{\link[=call_llm]{call_llm()}} would.
+OpenAI and Groq accept files. Anthropic accepts message batches.
+Gemini accepts inline requests outside Vertex. Each request uses the
+same body as \code{\link[=call_llm]{call_llm()}}. LLMR assigns custom IDs in submission order
+with \verb{llmr-\%06d}, starting at \code{llmr-000001}.
 
-A job whose config stores an environment-variable reference (the default)
-contains no secrets: it can be saved to disk, shared, and fetched later or
-from another machine with the same environment variables set. Pass
-\code{state_path} to save it automatically. When the config carries a literal
-key string instead, \code{state_path} is refused rather than writing the key
-to disk; the in-memory job still works for the current session.
+With \code{\link[=llm_log_enable]{llm_log_enable()}} active, submission writes a \code{batch_request}
+record for each request and fetching writes a \code{batch} record for each
+result. Enable the log again if you fetch in another session. To read
+the replies with \code{\link[=llm_mutate]{llm_mutate()}}, enable the log after fetching with
+\code{reuse = TRUE} or \code{reuse = "only"}.
+The batch functions contact the provider and cannot run under \code{"only"}.
 }
 \section{Batching, chunking, and row packing}{
 
-"Batch" appears in three distinct senses in LLMR, and they are easy to keep
-apart once you note which path each belongs to. (1) The asynchronous provider
-Batch API (\code{\link[=llm_batch_submit]{llm_batch_submit()}} and friends) defers a whole job for later
-delivery at a reduced price; it is the only deferred path here. (2) In the
-embedding path, \code{\link[=get_batched_embeddings]{get_batched_embeddings()}}'s \code{batch_size} sets how many texts
-go in one synchronous embedding request, bounded by the provider's per-call
-limit. (3) In the generative path, the \code{.rows_per_prompt} argument here packs
-several data rows into one generative prompt and parses them back into rows.
-Senses (2) and (3) are synchronous: \code{batch_size} and \code{.rows_per_prompt}
-control how work is grouped into requests, not the per-token rate, so the
-synchronous helpers do not themselves apply a provider discount. Pricing is a
-separate axis: several providers bill batched \emph{embeddings} at a reduced rate
-through a dedicated async/batch tier (the embedding analogue of (1)), so
-embeddings are not categorically full-price; that discount is a property of
-the endpoint, not of \code{batch_size}. Row packing (3) can still lower total
-tokens by amortizing shared prompt overhead across rows, again without
-changing the rate.
+\code{\link[=llm_batch_submit]{llm_batch_submit()}} sends the job to the provider to process in the
+background. Use \code{\link[=llm_batch_fetch]{llm_batch_fetch()}} to retrieve the results after it finishes.
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} groups texts by \code{batch_size}.
+For chat, \code{.rows_per_prompt} groups rows in a request to save repeated
+text. Grouping changes the number of requests. The provider sets the
+price per token.
 }
 
 \examples{
 \dontrun{
-cfg <- llm_config("groq", "openai/gpt-oss-20b", temperature = 0)
-state <- file.path(tempdir(), "my_batch.rds")
-job <- llm_batch_submit(cfg, c("2+2?", "Capital of Chile?"),
-                        state_path = state)
+d <- data.frame(city = c("Tunis", "Lima"))
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
+llm_log_enable("cities.jsonl")
+msgs <- llm_render_messages(d, "Country of {city}?")
+job <- llm_batch_submit(cfg, msgs, state_path = "cities.rds")
 llm_batch_status(job)
-# ... later, possibly in a new session (keep `state` somewhere durable):
-res <- llm_batch_fetch(state)
+
+# Fetch after the job finishes.
+answers <- llm_batch_fetch("cities.rds")
+d$country <- answers$response_text
+d$ok <- answers$success
+llm_log_disable()
 }
 }
 \seealso{

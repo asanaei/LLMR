@@ -3,7 +3,7 @@
 \name{llm_tokenize}
 \alias{llm_tokenize}
 \alias{llm_detokenize}
-\title{Tokenize and detokenize text with a local model's tokenizer}
+\title{Convert text to tokens and back with a local model}
 \usage{
 llm_tokenize(config, text, special = FALSE)
 
@@ -14,24 +14,24 @@ llm_detokenize(config, ids)
 
 \item{text}{One string.}
 
-\item{special}{If \code{TRUE}, special-token text such as \verb{<|im_start|>} is
-read as the special token; otherwise as plain text.}
+\item{special}{If \code{TRUE}, read special-token text such as \verb{<|im_start|>} as
+the special token. Otherwise, read it as plain text.}
 
-\item{ids}{Integer token ids.}
+\item{ids}{Integer token IDs.}
 }
 \value{
 \code{llm_tokenize()} returns a tibble with \code{id}, \code{piece} (the token's
-text), and \code{bytes} (its raw bytes; a token can be part of a multi-byte
-character, whose \code{piece} alone is then not valid text).
+text), and \code{bytes} (its raw bytes). A token can be part of a multi-byte
+character, so its \code{piece} alone is then invalid text.
 \code{llm_detokenize()} returns one string.
 }
 \description{
-Tokenize and detokenize text with a local model's tokenizer
+Convert text to tokens and back with a local model
 }
 \examples{
-if (llm_local_ready("smollm2-135m")) {
-  cfg <- llm_config("llamacpp", "smollm2-135m")
-  llm_local_start("smollm2-135m", threads = 2)
+if (llm_local_ready("smollm2-360m")) {
+  cfg <- llm_config("llamacpp", "smollm2-360m")
+  llm_local_start("smollm2-360m", threads = 2)
   tk <- llm_tokenize(cfg, "The capital of France is Paris.")
   llm_detokenize(cfg, tk$id)
   llm_local_stop()

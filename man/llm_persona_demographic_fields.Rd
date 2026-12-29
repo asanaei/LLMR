@@ -2,7 +2,7 @@
 % Please edit documentation in R/personas.R
 \name{llm_persona_demographic_fields}
 \alias{llm_persona_demographic_fields}
-\title{Which columns of a persona frame are demographics}
+\title{Identify demographic columns in a persona data frame}
 \usage{
 llm_persona_demographic_fields(x)
 }
@@ -13,9 +13,9 @@ llm_persona_demographic_fields(x)
 A character vector of column names present in \code{x}.
 }
 \description{
-Returns the demographic column names. A persona frame should mark these in a
-\code{demographic_fields} attribute; when it does not, a small set of common
-demographic names found in the frame is used as a fallback.
+Returns the demographic column names. A persona frame should list these in
+a \code{demographic_fields} attribute. Otherwise, the function uses a small set
+of common demographic names found in the frame.
 }
 \seealso{
 \code{\link[=llm_persona_split]{llm_persona_split()}}.

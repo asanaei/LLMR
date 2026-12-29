@@ -27,10 +27,12 @@ chat_session(config, system = NULL, quiet = FALSE, ...)
 
 \item{system}{Optional system prompt inserted once at the beginning.}
 
-\item{quiet}{Logical. If \code{TRUE}, \verb{$send()} and friends do not print the
-reply; they still return it invisibly. Useful inside scripts and loops.}
+\item{quiet}{Set to \code{TRUE} to suppress reply printing in \verb{$send()},
+\verb{$send_structured()} and \verb{$send_tags()}. These methods return
+their results invisibly.}
 
-\item{...}{Default arguments forwarded to every \code{\link[=call_llm_robust]{call_llm_robust()}} call (e.g. \code{verbose = TRUE}).}
+\item{...}{Default arguments forwarded to every \code{\link[=call_llm_robust]{call_llm_robust()}} call
+(e.g. \code{verbose = TRUE}).}
 
 \item{x, object}{An \code{llm_chat_session} object.}
 
@@ -40,58 +42,46 @@ reply; they still return it invisibly. Useful inside scripts and loops.}
 }
 \value{
 For \code{chat_session()}, an object of class \strong{\code{llm_chat_session}}.
-Other methods return what their titles state.
+\code{as.data.frame()} returns the message history. \code{summary()} returns
+a list with message and exchange counts, token totals, \code{usage_unknown}
+and the last assistant reply. \code{head()} and \code{tail()} print and
+invisibly return the selected rows.
 }
 \description{
-Create and interact with a stateful chat session object that retains
-message history. This documentation page covers the constructor function
-\code{chat_session()} as well as all S3 methods for the \code{llm_chat_session} class.
+\code{\link[=chat_session]{chat_session()}} stores messages in R. Each send passes the whole
+history to \code{\link[=call_llm_robust]{call_llm_robust()}}. A failed request removes the turns
+added for that request.
 }
-\details{
-The \code{chat_session} object provides a simple way to hold a conversation with
-a generative model. It wraps \code{\link[=call_llm_robust]{call_llm_robust()}} to benefit from retry logic,
-caching, and error logging.
-}
-\section{How it works}{
-
-\enumerate{
-\item A private environment stores the running list of
-\code{list(role, content)} messages.
-\item At each \verb{$send()} the history is sent \emph{in full} to the model.
-\item Provider-agnostic token counts are extracted from the JSON response.
-}
-}
-
 \section{Public methods}{
 
 \describe{
 \item{\code{$send(text, ..., role = "user")}}{
 Append a message (default role \code{"user"}), query the model,
 print the assistant's reply (unless \code{quiet = TRUE}), and invisibly
-return it. \code{text} may also be a named character vector using the same
-multimodal shortcut as \code{\link[=call_llm]{call_llm()}}, e.g.
+return the reply text. \code{text} may also be a named character vector
+using the same multimodal shortcut as \code{\link[=call_llm]{call_llm()}}, e.g.
 \code{chat$send(c(user = "Describe this image.", file = "plot.png"))}.}
 \item{\code{$send_structured(text, schema, ..., role = "user", .validate_local = TRUE)}}{
-Send a message with structured-output enabled using \code{schema}, append the assistant's reply,
-parse JSON (and optionally validate locally when \code{.validate_local = TRUE}),
-returning the parsed result invisibly.}
+Send a message using \code{schema} for structured output and append the
+assistant's reply. Parse the JSON, validate it locally if
+\code{.validate_local = TRUE}, and invisibly return the result.}
 \item{\code{$send_tags(text, .tags, ..., role = "user")}}{
-Send a message with XML-like tag instructions injected, append the
+Send a message with XML-like tag instructions added, append the
 assistant's reply, parse the requested tags, and invisibly return
 the parsed list.}
 \item{\code{$history()}}{Raw list of messages.}
 \item{\code{$history_df()}}{Two-column data frame (\code{role}, \code{content}).}
 \item{\code{$tokens_sent()}/\code{$tokens_received()}}{Running token totals
 over the replies whose usage the provider reported.}
-\item{\code{$usage_unknown()}}{The number of replies whose usage was not
-reported and is therefore missing from the running totals.}
+\item{\code{$usage_unknown()}}{The number of replies missing either token
+count. The running totals include each count the provider supplied.}
 \item{\code{$reset()}}{Clear history (retains the optional system message).}
 }
 }
 
 \examples{
 if (interactive()) {
-  cfg  <- llm_config("openai", "gpt-5-nano")
+  cfg  <- llm_config("openai", "gpt-6-luna")
   chat <- chat_session(cfg, system = "Be concise.")
   chat$send("Who invented the moon?")
   chat$send("Explain why in one short sentence.")
@@ -102,5 +92,6 @@ if (interactive()) {
 }
 }
 \seealso{
-\code{\link[=llm_config]{llm_config()}}, \code{\link[=call_llm]{call_llm()}}, \code{\link[=call_llm_robust]{call_llm_robust()}}, \code{\link[=llm_fn]{llm_fn()}}, \code{\link[=llm_mutate]{llm_mutate()}}
+\code{\link[=llm_config]{llm_config()}}, \code{\link[=call_llm]{call_llm()}}, \code{\link[=call_llm_robust]{call_llm_robust()}}, \code{\link[=llm_fn]{llm_fn()}},
+\code{\link[=llm_mutate]{llm_mutate()}}
 }

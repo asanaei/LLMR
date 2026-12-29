@@ -43,22 +43,25 @@ articles:
   contents:
   - local-models
 reference:
-- title: Configure, call, and transform data
+- title: Configure a model and code text
   contents:
   - llm_config
   - call_llm
   - llm_fn
+  - llm_fn_structured
+  - llm_fn_tags
   - llm_mutate
+  - llm_mutate_structured
+  - llm_mutate_tags
   - llmr_response
-  - finish_reason
-  - tokens
-  - is_truncated
   - llm_api_key_env
   - print.llm_config
 - title: Experiments and model comparisons
   contents:
   - build_factorial_experiments
   - call_llm_par
+  - call_llm_par_structured
+  - call_llm_par_tags
   - call_llm_broadcast
   - call_llm_sweep
   - call_llm_compare
@@ -71,35 +74,25 @@ reference:
     study reports.
   contents:
   - llm_log_enable
-  - llm_log_disable
-  - llm_log_status
-  - llm_log_active
   - llm_log_read
   - llm_replicate
   - llm_agreement
   - llm_usage
   - llm_failures
   - report
-- title: Structured and tagged outputs
+- title: Request and parse fields
   contents:
   - enable_structured_output
   - disable_structured_output
-  - llm_fn_structured
-  - llm_mutate_structured
-  - call_llm_par_structured
   - llm_parse_structured
   - llm_parse_structured_col
   - llm_validate_structured_col
-  - llm_fn_tags
-  - llm_mutate_tags
-  - call_llm_par_tags
   - llm_parse_tags
   - llm_parse_tags_col
 - title: Conversations, tools, and streaming
   contents:
-  - chat_session
+  - llm_chat_session
   - llm_tool
-  - llm_tool_signature
   - call_llm_tools
   - tool_calls
   - call_llm_stream
@@ -152,12 +145,8 @@ reference:
   - ensure_alternating_messages
 - title: Request records and shared methods
   desc: >
-    Reconstruct calls from logs, inspect request records, and use common
-    diagnostics and reset methods for package results.
+    Inspect call records and use common methods for package results.
   contents:
-  - llm_request_hash
-  - llm_request_from_log
   - llm_response_record
-  - llm_hash
   - diagnostics
   - reset

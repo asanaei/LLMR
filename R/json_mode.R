@@ -1,23 +1,5 @@
-## json_mode.R
-## Structured output and schema utilities (provider-agnostic)
-## --------------------------------------------------------------------------
+# Build structured requests and extract typed fields from JSON replies.
 
-# internal: pick top-level scalar properties from a JSON Schema
-.auto_scalar_fields_from_schema <- function(schema) {
-  if (is.null(schema) || !is.list(schema)) return(character(0))
-  props <- schema$properties
-  if (is.null(props) || !length(props)) return(character(0))
-  keep_type <- function(p) {
-    tp <- tryCatch(p$type, error = function(...) NULL)
-    if (is.null(tp)) return(FALSE)
-    tp %in% c("string","number","integer","boolean")
-  }
-  nm <- names(props)
-  if (is.null(nm)) return(character(0))
-  nm[vapply(props, keep_type, logical(1))]
-}
-
-# internal: pick all top-level properties from a JSON Schema not just scalars
 .auto_fields_from_schema <- function(schema) {
   if (is.null(schema) || !is.list(schema)) return(character(0))
   props <- schema$properties
@@ -27,46 +9,35 @@
   nm
 }
 
+.llmr_schema_description <- "Return a JSON object that validates against the given schema."
 
-
-
-#' Enable Structured Output (Provider-Agnostic)
+#' Request structured output
 #'
-#' Turn on structured output for a model configuration. Supports OpenAI-compatible
-#' providers (OpenAI, Groq, Together, x.ai, DeepSeek, Xiaomi, Alibaba (Qwen), Zhipu,
-#' Moonshot, OpenRouter, Meta), Anthropic, and Gemini.
+#' @param config An [llm_config()] object.
+#' @param schema A JSON Schema as an R list. With `NULL`, LLMR requests
+#'   JSON on compatible services and leaves Anthropic unchanged.
+#' @param name The name of the schema or schema tool.
+#' @param strict Set this to `FALSE` to skip strict mode on OpenAI-compatible
+#'   services. Strict mode fills in missing `additionalProperties` and
+#'   `required` fields on objects. A direct `json_schema` uses the same rules.
+#' @return A copy of `config` with structured output enabled.
 #'
-#' @param config An [llm_config] object.
-#' @param schema A named list representing a JSON Schema.
-#' If `NULL`, OpenAI-compatible providers enforce a JSON object; Gemini switches
-#' to JSON mime type; Anthropic only injects a tool when a schema is supplied.
-#' @param name Character. Schema/tool name for providers requiring one. Default "llmr_schema".
-#' @param strict Logical. Request strict validation when supported
-#'   (OpenAI-compatible). Strict mode has formal requirements of its own:
-#'   every object must set `additionalProperties: false` and list all its
-#'   properties as required. LLMR fills those in automatically where your
-#'   schema leaves them unspecified (your explicit settings are never
-#'   overridden); pass `strict = FALSE` to send the schema verbatim.
-#' @return Modified `llm_config`.
+#' @details
+#' OpenAI uses `response_format` on Chat Completions and `text.format` on
+#' Responses. Unlisted providers use the OpenAI schema format. On services
+#' with JSON object mode only, describe the fields in the message and
+#' validate the reply locally. LLMR adds a sentence asking for JSON when
+#' JSON object mode requires it and the messages omit the word JSON.
 #'
-#' @section Server-side enforcement by provider:
-#' OpenAI, Groq, Together, x.ai, OpenRouter, Meta, and Ollama accept a strict
-#' `json_schema` response format. DeepSeek, Alibaba (Qwen), Zhipu, Moonshot,
-#' and Xiaomi accept only JSON-object mode; for them the supplied schema drives
-#' local parsing and validation, so the prompt itself should describe the
-#' desired fields. Anthropic enforcement runs through a forced tool call;
-#' Gemini through `responseJsonSchema`.
+#' LLMR sends `output_config.format` on Claude Opus and Sonnet from
+#' version 5.5 and Fable and Mythos from 5.1. Manual thinking on Claude
+#' 4.5 and later also selects this format. LLMR sets `additionalProperties`
+#' to false on each object and rejects recursive schemas. On other Claude
+#' models such as Haiku 5.5, LLMR requests a schema tool. An explicit
+#' tool choice takes precedence.
 #'
-#' @section Gemini:
-#' A supplied schema is sent as `responseJsonSchema` (standard JSON Schema,
-#' supported by Gemini 2.5+ models) together with the JSON mime type. For an
-#' older model that rejects it, set `gemini_enable_response_schema = FALSE` in
-#' the config to fall back to JSON-mime-type-only mode (the reply is still
-#' parsed and can be validated locally).
-#'
-#' @section When to use tags instead:
-#' For tasks where strict JSON schema is unnecessary or unsupported, consider
-#' [llm_mutate()] with `.tags` or [llm_mutate_tags()] for soft structured output.
+#' Gemini uses `responseJsonSchema` with the JSON media type. Set
+#' `gemini_enable_response_schema = FALSE` to request just the media type.
 #'
 #' @seealso [disable_structured_output()], [llm_parse_structured()],
 #'   [llm_parse_structured_col()], [llm_mutate_structured()],
@@ -78,23 +49,17 @@ enable_structured_output <- function(config,
                               strict = TRUE) {
   stopifnot(inherits(config, "llm_config"))
 
+  if (!is.null(config$model_params$llmr_schema_tool) && !is.null(schema))
+    config <- disable_structured_output(config)
   mp <- config$model_params %||% list()
   prov <- config$provider
-  is_openai_compat <- prov %in% c("openai","groq","together","xai","deepseek", "xiaomi", "alibaba", "zhipu", "moonshot", "openrouter", "meta", "llamacpp", "ollama")
-  # Providers whose API enforces a json_schema response_format server-side.
-  # The others (DeepSeek, Alibaba, Zhipu, Moonshot, Xiaomi) reject the
-  # json_schema type outright; for them LLMR requests JSON-object mode and the
-  # schema is used for local parsing/validation, so describe the desired
-  # fields in your prompt.
-  schema_capable <- prov %in% c("openai", "groq", "together", "xai", "openrouter", "meta", "llamacpp", "ollama")
+  mode <- .llmr_provider(prov)$structured
 
-  if (is_openai_compat) {
-    # Prefer json_mode via response_format for structured output
+  if (mode %in% c("json_schema", "json_object")) {
     if (is.null(schema)) {
       mp$response_format <- list(type = "json_object")
-    } else if (schema_capable) {
-      # strict mode has formal requirements of its own (see .strict_harden);
-      # send the hardened schema, keep the user's original for local checks
+    } else if (mode == "json_schema") {
+      # Validate locally against the user's original schema.
       sent_schema <- if (isTRUE(strict)) .strict_harden(schema) else schema
       mp$response_format <- list(
         type = "json_schema",
@@ -104,37 +69,35 @@ enable_structured_output <- function(config,
           strict = isTRUE(strict)
         )
       )
-      mp$json_schema <- schema
+      if (!isTRUE(config$no_change)) mp$json_schema <- schema
     } else {
       mp$response_format <- list(type = "json_object")
-      mp$json_schema <- schema
-      .llmr_param_note(sprintf(
-        "%s does not accept a server-side json_schema; using JSON-object mode with local validation. Describe the desired fields in your prompt.",
-        prov))
+      if (!isTRUE(config$no_change)) mp$json_schema <- schema
     }
-  } else if (identical(prov, "anthropic")) {
+  } else if (mode == "tool") {
     if (!is.null(schema)) {
       tool <- list(
         name         = as.character(name %||% "llmr_schema"),
-        description  = "Return a JSON object that validates against the given schema.",
+        description  = .llmr_schema_description,
         input_schema = schema
       )
-      # Do not drop user tools; append ours and force tool_choice to our schema tool
+      if (any(vapply(mp$tools, function(t) identical(t$name, tool$name), TRUE))) {
+        stop("Choose a schema name distinct from the other tools.", call. = FALSE)
+      }
       mp$tools <- append(mp$tools %||% list(), list(tool))
-      mp$tool_choice <- list(type = "tool", name = tool$name)
-      mp$json_schema <- schema
+      if (is.null(mp$tool_choice)) mp$tool_choice <- list(type = "tool", name = tool$name)
+      if (!isTRUE(config$no_change)) mp$json_schema <- schema
       # Remember which tool is ours so disable_structured_output() can remove
       # it even when a custom `name` was used.
       mp$llmr_schema_tool <- tool$name
     }
-  } else if (identical(prov, "gemini")) {
-    # Ask for JSON back
+  } else if (mode == "responseJsonSchema") {
     mp$response_mime_type <- "application/json"
     if (!is.null(schema) && !isFALSE(mp$gemini_enable_response_schema)) {
       # responseJsonSchema takes standard JSON Schema (Gemini 2.5+). Set
       # gemini_enable_response_schema = FALSE on the config to skip it.
       mp$response_json_schema <- schema
-      mp$json_schema <- schema
+      if (!isTRUE(config$no_change)) mp$json_schema <- schema
     }
   }
 
@@ -142,27 +105,10 @@ enable_structured_output <- function(config,
   config
 }
 
-# The canonical JSON-object instruction. Several OpenAI-compatible providers
-# (DeepSeek, Alibaba, Zhipu, Moonshot, Xiaomi) reject `response_format =
-# {type:"json_object"}` with HTTP 400 unless the word "json" appears somewhere in
-# the messages. Reused by the request builders and by batched singleton recovery.
+# Some providers reject JSON object mode unless the messages mention JSON.
 .llmr_json_object_instruction <- "Return only a valid JSON object. Do not include prose, Markdown, or code fences."
 
-#' Ensure a json_object request mentions JSON
-#'
-#' When `response_format` requests bare JSON-object mode, prepend a minimal system
-#' instruction so providers that require the word "json" in the prompt accept the
-#' request. No-op for json_schema mode, for any other response_format, and when
-#' the messages already mention json (so existing prompts and the batched path,
-#' which already says "JSON object", are untouched). `messages` is the list of
-#' `list(role=, content=)` objects the builder is about to send.
-#' @keywords internal
-#' @noRd
-.ensure_json_object_instruction <- function(messages, response_format) {
-  if (is.null(response_format) ||
-      !identical(response_format$type %||% "", "json_object")) {
-    return(messages)
-  }
+.ensure_json_object_instruction <- function(messages, record = TRUE, prefix = NULL) {
   text_of <- function(m) {
     ct <- m$content
     if (is.character(ct)) return(paste(ct, collapse = " "))
@@ -171,37 +117,41 @@ enable_structured_output <- function(config,
       collapse = " "))
     ""
   }
-  if (any(vapply(messages, function(m) grepl("\\bjson\\b", text_of(m), ignore.case = TRUE),
+  initial <- if (is.null(prefix)) messages else head(messages, prefix)
+  if (any(vapply(initial, function(m) grepl("\\bjson\\b", text_of(m), ignore.case = TRUE),
                  logical(1)))) {
     return(messages)
   }
+  if (record) .llmr_adjust("messages", "added", NULL, NULL, "JSON object mode requires a reference to JSON")
   c(list(list(role = "system", content = .llmr_json_object_instruction)), messages)
 }
 
-#' Disable Structured Output (clean provider toggles)
+#' Remove structured output settings
 #'
-#' Removes response_format/response_schema/response_mime_type and schema tool if present.
-#' Keeps user tools intact.
-#' @param config llm_config
-#' @return The `llm_config` with the structured-output request fields removed.
+#' The function clears `response_format`, `json_schema` and the Gemini
+#' response schema and media type settings. It removes the schema tool that
+#' [enable_structured_output()] added and any forced choice of that tool.
+#' It keeps the other tools.
+#' @param config An [llm_config()] object.
+#' @return A copy of `config` with those settings removed.
 #' @seealso [enable_structured_output()]
 #' @export
 disable_structured_output <- function(config) {
   stopifnot(inherits(config, "llm_config"))
   mp <- config$model_params %||% list()
 
-  # Remove OpenAI/Groq/Together/x.ai/DeepSeek response_format/json_schema fields
   mp$response_format <- NULL
   mp$json_schema <- NULL
 
-  # Gemini toggles
   mp$response_mime_type <- NULL
   mp$response_schema <- NULL
   mp$response_json_schema <- NULL
 
-  # Anthropic: remove only our schema tool (recorded name, or the default),
-  # keep user tools
-  ours <- mp$llmr_schema_tool %||% "llmr_schema"
+  ours <- mp$llmr_schema_tool
+  if (is.null(ours)) {
+    config$model_params <- mp
+    return(config)
+  }
   if (!is.null(mp$tools) && length(mp$tools)) {
     keep <- vapply(mp$tools, function(t) {
       nm <- t$name %||% ""
@@ -220,30 +170,43 @@ disable_structured_output <- function(config) {
   config
 }
 
-# internal: harden a JSON Schema the way strict response_format modes demand.
-# OpenAI-protocol strict mode (OpenAI, Groq, ...) rejects schemas unless every
-# object sets additionalProperties: false and lists all its properties as
-# required. Fill those in where the user left them unspecified; never override
-# an explicit choice.
-.strict_harden <- function(s) {
-  if (!is.list(s)) return(s)
-  if (identical(s$type, "object")) {
-    if (is.null(s$additionalProperties)) s$additionalProperties <- FALSE
-    if (!is.null(s$properties) && length(s$properties)) {
-      if (is.null(s$required)) s$required <- as.list(names(s$properties))
-      s$properties <- lapply(s$properties, .strict_harden)
+# Complete object schemas without changing explicit required fields. Claude
+# accepts optional properties but requires every object to be closed.
+.strict_harden <- function(s, d = NULL, anthropic = FALSE) {
+  added <- character()
+  walk <- function(node, refs = character()) {
+    if (!is.list(node)) return(node)
+    ref <- node[["$ref"]]
+    if (anthropic && !is.null(ref) && startsWith(ref, "#")) {
+      if (ref == "#" || ref %in% refs)
+        stop("Claude structured output requires a nonrecursive schema.", call. = FALSE)
+      target <- .extract_path(s, substring(ref, 2L))
+      if (!is.null(target)) walk(target, c(refs, ref))
     }
+    if ("object" %in% node$type || !is.null(node$properties)) {
+      if (is.null(node$additionalProperties) || anthropic && !isFALSE(node$additionalProperties)) {
+        node$additionalProperties <- FALSE
+        added <<- union(added, "additionalProperties")
+      }
+      if (!anthropic && is.null(node$required) && length(node$properties)) {
+        node$required <- as.list(names(node$properties))
+        added <<- union(added, "required")
+      }
+    }
+    for (key in intersect(names(node), c("properties", "$defs", "definitions", "anyOf", "oneOf", "allOf"))) {
+      node[[key]] <- lapply(node[[key]], walk, refs = refs)
+    }
+    if (!is.null(node$items)) node$items <- walk(node$items, refs)
+    node
   }
-  if (identical(s$type, "array") && !is.null(s$items)) {
-    s$items <- .strict_harden(s$items)
+  result <- walk(s)
+  if (!is.null(d)) for (key in added) {
+    value <- if (key == "required") "all properties" else FALSE
+    d$add(paste0("json_schema.", key), value, "Complete the output schema")
   }
-  for (k in c("anyOf", "oneOf", "allOf")) {
-    if (!is.null(s[[k]])) s[[k]] <- lapply(s[[k]], .strict_harden)
-  }
-  s
+  result
 }
 
-# internal: recursively convert integer vectors to double
 .coerce_int_to_double <- function(x) {
   if (is.integer(x)) return(as.numeric(x))
   if (is.list(x)) return(lapply(x, .coerce_int_to_double))
@@ -259,11 +222,8 @@ disable_structured_output <- function(config) {
   s
 }
 
-.largest_balanced_segment <- function(s, pattern = c("[{}]", "[][]")) {
-  # Returns the largest balanced {...} or [...] substring. The scan is
-  # string-aware: brackets inside JSON string values (e.g. {"note":"use {"})
-  # do not disturb the depth count. Quotes outside any open bracket are prose
-  # and are ignored.
+.largest_balanced_segment <- function(s) {
+  # Ignore brackets in quoted JSON strings. Quotes in surrounding prose do not count.
   chars <- strsplit(s, "", fixed = TRUE)[[1]]
   n <- length(chars)
   if (!n) return(NULL)
@@ -298,21 +258,20 @@ disable_structured_output <- function(config) {
   substr(s, best_start, best_end)
 }
 
-#' Parse structured output emitted by an LLM
+#' Parse a model's JSON reply
 #'
-#' Robustly parses an LLM's structured output (JSON). Works on character scalars
-#' or an [llmr_response]. Strips code fences first, then tries strict parsing,
-#' then attempts to extract the largest balanced \{...\} or \[...\].
+#' The function removes surrounding Markdown code fences and tries to parse
+#' the text as JSON. If that yields no list, it tries the largest section
+#' enclosed in matching braces \{...\} or brackets \[...\].
 #'
-#'
-#' The return contract is list-or-NULL; scalar-only JSON is treated as failure.
-#'
-#' Numerics are coerced to double for stability.
-#'
-#' @param x Character or [llmr_response].
-#' @param strict_only If TRUE, do not attempt recovery via substring extraction.
-#' @param simplify Logical passed to jsonlite::fromJSON (`simplifyVector = FALSE` when FALSE).
-#' @return A parsed R object (list), or NULL on failure.
+#' @param x A character string or an [llmr_response]. The function uses the
+#'   first element of a character vector.
+#' @param strict_only Set to `TRUE` to parse only the full text after removing
+#'   code fences.
+#' @param simplify Passed as `simplifyVector` to [jsonlite::fromJSON()].
+#'   Leave this `FALSE` to keep JSON arrays as lists.
+#' @return A list with integer values converted to doubles, or `NULL` if
+#'   parsing fails or yields a value that is not a list.
 #'
 #' @examples
 #' llm_parse_structured('{"score": 5, "label": "good"}')
@@ -327,17 +286,14 @@ llm_parse_structured <- function(x, strict_only = FALSE, simplify = FALSE) {
   if (is.na(s) || !nzchar(s)) return(NULL)
 
   s0 <- .strip_code_fences(s)
-  out <- tryCatch(jsonlite::fromJSON(s0, simplifyVector = simplify), error = function(e) NULL)
-  # Enforce contract: return list or NULL. Scalars are treated as failure.
-  if (!is.null(out) && !is.list(out)) out <- NULL
-  if (!is.null(out) || isTRUE(strict_only)) return(.coerce_int_to_double(out))
-
-  seg <- .largest_balanced_segment(s0, pattern = c("[{}]", "[][]"))
-  if (is.null(seg)) return(NULL)
-  out <- tryCatch(jsonlite::fromJSON(seg, simplifyVector = simplify), error = function(e) NULL)
-  # Enforce list-or-NULL on recovery path too
-  if (!is.null(out) && !is.list(out)) out <- NULL
-  .coerce_int_to_double(out)
+  parse <- function(text) {
+    value <- tryCatch(jsonlite::fromJSON(text, simplifyVector = simplify), error = function(e) NULL)
+    if (is.list(value)) .coerce_int_to_double(value)
+  }
+  out <- parse(s0)
+  if (!is.null(out) || isTRUE(strict_only)) return(out)
+  seg <- .largest_balanced_segment(s0)
+  if (!is.null(seg)) parse(seg)
 }
 
 .extract_path <- function(obj, path) {
@@ -357,7 +313,6 @@ llm_parse_structured <- function(x, strict_only = FALSE, simplify = FALSE) {
           cur <- cur[[idx]]
         } else return(NULL)
       } else {
-        # Safe name lookup
         if (is.list(cur) && (p %in% names(cur))) {
           cur <- cur[[p]]
         } else return(NULL)
@@ -370,20 +325,16 @@ llm_parse_structured <- function(x, strict_only = FALSE, simplify = FALSE) {
   tokens <- strsplit(path, "\\.", fixed = FALSE)[[1]]
   cur <- obj
   for (tok in tokens) {
-    # capture bracket index if present
     m <- regmatches(tok, regexec("^(.*?)\\[(\\d+)\\]$", tok))[[1]]
     if (length(m) == 3L) {
       key <- m[2]; idx <- as.integer(m[3]) + 1L
-      # step key
       if (!is.null(key) && nzchar(key)) {
         if (!(is.list(cur) && (key %in% names(cur)))) return(NULL)
         cur <- cur[[key]]
       }
-      # step index
       if (!is.list(cur) || length(cur) < idx) return(NULL)
       cur <- cur[[idx]]
     } else {
-      # plain key
       if (!(is.list(cur) && (tok %in% names(cur)))) return(NULL)
       cur <- cur[[tok]]
     }
@@ -393,22 +344,23 @@ llm_parse_structured <- function(x, strict_only = FALSE, simplify = FALSE) {
 
 #' Parse structured fields from a column into typed vectors
 #'
-#' Extracts fields from a column containing structured JSON (string or list) and
-#' appends them as new columns. Adds `structured_ok` (logical) and `structured_data` (list).
+#' Extracts fields from a column of JSON strings or lists and adds them as
+#' columns. It also adds `structured_ok` (logical) and `structured_data`
+#' (list).
 #'
-#' - Supports nested-path extraction via dot/bracket paths (e.g., \code{a.b[0].c})
-#'   or JSON Pointer (\code{/a/b/0/c}).
-#' - When `allow_list = TRUE`, non-scalar values become list-columns; otherwise
-#' they yield `NA` and only scalars are hoisted.
+#' Nested fields can use dot/bracket paths (e.g., \code{a.b[0].c}) or JSON
+#' Pointer (\code{/a/b/0/c}).
 #'
-#' @param .data data.frame/tibble
-#' @param fields Character vector of fields or named vector (dest_name = path).
-#' @param structured_col Column name to parse from. Default "response_text".
-#' @param prefix Optional prefix for new columns.
-#' @param allow_list Logical. If TRUE (default), non-scalar values (arrays/objects)
-#'   are hoisted as list-columns instead of being dropped. If FALSE, only scalar
-#'   fields are hoisted and non-scalars become NA.
-#' @return `.data` with diagnostics and one new column per requested field.
+#' @param .data A data frame or tibble.
+#' @param fields Character vector of fields, or a named vector with
+#'   destination names and paths (dest_name = path).
+#' @param structured_col Name of the column to parse. Default "response_text".
+#' @param prefix Optional prefix for extracted column names.
+#' @param allow_list If `allow_list = TRUE` (the default), extract non-scalar
+#'   values (arrays or objects) as list-columns. Otherwise, extract only
+#'   scalars and set non-scalars to `NA`.
+#' @return `.data` with the two added columns and one column per requested
+#'   field.
 #'
 #' @examples
 #' df <- data.frame(response_text = '{"score": 5, "label": "good"}')
@@ -418,192 +370,75 @@ llm_parse_structured <- function(x, strict_only = FALSE, simplify = FALSE) {
 #'   [llm_parse_tags_col()]
 #' @export
 llm_parse_structured_col <- function(.data, fields, structured_col = "response_text", prefix = "", allow_list = TRUE) {
-  # Always work on a data.frame and always return a tibble
-  if (!is.data.frame(.data)) {
-    .data <- as.data.frame(.data, stringsAsFactors = FALSE)
-  }
+  if (!is.data.frame(.data)) .data <- as.data.frame(.data, stringsAsFactors = FALSE)
+  if (identical(fields, FALSE) || !length(fields)) fields <- character()
   n <- nrow(.data)
-  # `.fields = FALSE` means "no field extraction; keep only structured_data".
-  # length(FALSE) is 1L, so normalize it to an empty spec up front rather than
-  # letting the logical FALSE be treated as a one-element field name.
-  if (identical(fields, FALSE) || !length(fields)) fields <- character(0)
-
-  out <- .data
-  # Snapshot the caller's columns: hoisted fields must never silently
-  # overwrite existing data (see .hoist_name below).
-  orig_names <- names(.data)
-  .hoist_name <- function(dest) {
-    nm <- paste0(prefix, dest)
-    if (nm %in% orig_names) {
-      nm2 <- make.unique(c(orig_names, nm), sep = "_")[length(orig_names) + 1L]
-      warning(sprintf(
-        "Column '%s' already exists; writing the hoisted field to '%s' instead. Use `prefix=` to control naming.",
-        nm, nm2))
-      nm2
-    } else nm
-  }
-  if (!structured_col %in% names(.data)) {
-    out$structured_ok   <- rep(FALSE, n)
-    out$structured_data <- replicate(n, NULL, simplify = FALSE)
-    if (length(fields)) {
-      dest <- if (is.null(names(fields))) fields else names(fields)
-      for (f in dest) out[[.hoist_name(f)]] <- rep(NA_character_, n)
-    }
-    # Honor the always-tibble contract on this early-return path too.
-    return(if (requireNamespace("tibble", quietly = TRUE)) tibble::as_tibble(out) else out)
-  }
-
   src <- .data[[structured_col]]
-  parsed <- vector("list", n)
-  ok     <- logical(n)
-  for (i in seq_len(n)) {
-    xi <- src[[i]]
-    if (is.list(xi)) {
-      parsed[[i]] <- xi
-      ok[i] <- TRUE
-    } else if (is.character(xi) && nzchar(xi[1])) {
-      p <- llm_parse_structured(xi[1])
-      # Accept only list results; reject scalars
-      if (is.list(p)) {
-        parsed[[i]] <- p
-        ok[i] <- TRUE
-      } else {
-        parsed[i] <- list(NULL)  # do not shrink the list; [[<- NULL drops an element
-        ok[i] <- FALSE
-      }
-    } else {
-      parsed[i] <- list(NULL)    # do not shrink the list
-      ok[i] <- FALSE
-    }
-  }
-  # Defensive: ensure a one-to-one mapping (NULLs allowed); never shorter than n
-  if (length(parsed) != n) length(parsed) <- n
-  out$structured_ok   <- ok
+  parsed <- lapply(seq_len(n), function(i) {
+    value <- src[[i]]
+    if (is.list(value)) return(value)
+    if (is.character(value) && nzchar(value[1])) llm_parse_structured(value[1])
+  })
+  out <- .data
+  out$structured_ok <- vapply(parsed, is.list, TRUE)
   out$structured_data <- parsed
-
-  # Field extraction and typing. `.fields = FALSE` means "keep only the
-  # structured_data list-column"; without this guard, length(FALSE) == 1L would
-  # make us treat the logical FALSE as a one-element field spec. Mirrors the
-  # guard in tag mode (R/tags_mode.R).
-  if (!identical(fields, FALSE) && length(fields)) {
-    src_paths <- unname(if (is.null(names(fields))) fields else fields)
-    dest_names <- if (is.null(names(fields))) fields else names(fields)
-
-    is_numish <- function(z) {
-      if (!is.character(z) || length(z) != 1L) return(FALSE)
-      zz <- trimws(z); if (!nzchar(zz)) return(FALSE)
-      !is.na(suppressWarnings(as.numeric(zz)))
-    }
-
-    for (k in seq_along(src_paths)) {
-      path <- src_paths[[k]]
-      dest <- dest_names[[k]]
-      dest_col <- .hoist_name(dest)
-      raw_vals <- lapply(parsed, function(x) {
-        if (is.null(x) || !is.list(x)) return(NULL)
-        v <- if (grepl("^/|\\[|\\.", path)) {
-          .extract_path(x, path)
-        } else {
-          if (path %in% names(x)) x[[path]] else NULL
-        }
-        v
-      })
-
-      # If we allow list-columns and any value is non-scalar, keep as list-column
-      if (isTRUE(allow_list)) {
-        non_scalar_present <- any(vapply(raw_vals, function(v) {
-          !is.null(v) && !(is.atomic(v) && length(v) == 1L)
-        }, logical(1)))
-        if (non_scalar_present) {
-          out[[dest_col]] <- raw_vals
-          next
-        }
-      }
-
-      # Scalar-only hoist (or allow_list = FALSE): drop non-scalars
-      vals <- lapply(raw_vals, function(v) {
-        if (is.atomic(v) && length(v) == 1L) v else NULL
-      })
-
-      any_numeric <- any(vapply(vals, is.numeric, logical(1L)), na.rm = TRUE)
-    if (any_numeric) {
-      vals <- lapply(vals, function(v) {
-        if (is.null(v)) return(NULL)
-        if (is.character(v) && is_numish(v)) return(suppressWarnings(as.numeric(v)))
-        v
-      })
-    } else {
-      nonnull <- vals[!vapply(vals, is.null, logical(1))]
-      if (length(nonnull) > 0L &&
-          all(vapply(nonnull, function(v) is.character(v) && is_numish(v), logical(1)))) {
-        vals <- lapply(vals, function(v) if (is.null(v)) NULL else suppressWarnings(as.numeric(v)))
-      }
-    }
-
-    nonnull <- vals[!vapply(vals, is.null, logical(1))]
-      col <- tryCatch({
-        if (requireNamespace("vctrs", quietly = TRUE) && length(nonnull)) {
-        coerce_scalar_like <- function(v) {
-          if (is.null(v)) return(NULL)
-          if (is.character(v) && length(v) == 1L) {
-            vv <- trimws(v)
-              if (grepl("^[-+]?(?:\\d+\\.?|\\d*\\.\\d+)$", vv)) {
-                suppressWarnings(num <- as.numeric(vv)); if (!is.na(num)) return(num)
-            }
-              if (vv %in% c("true","false","TRUE","FALSE")) return(tolower(vv) == "true")
-          }
-          v
-        }
-        # Coerce into a NEW variable so the error handler below still sees the
-        # ORIGINAL strings: if vec_ptype_common() fails on a mixed column, the
-        # fallback must stringify the originals ("5.10"), not the coerced values
-        # ("5.10" -> 5.1 -> "5.1"), which would silently corrupt the data.
-        vals_c  <- lapply(vals, coerce_scalar_like)
-        nonnull <- vals_c[!vapply(vals_c, is.null, logical(1))]
-          ptype <- vctrs::vec_ptype_common(!!!nonnull)
-        na_val <- vctrs::vec_cast(NA, ptype)
-        casted <- lapply(vals_c, function(v) if (is.null(v)) na_val else vctrs::vec_cast(v, ptype))
-        vctrs::vec_c(!!!casted)
-      } else {
-          if (length(nonnull) == 0L) {
-            rep(NA_character_, n)
-          } else {
-            cls <- unique(vapply(nonnull, function(v) class(v)[1], character(1)))
-            target <- if (all(cls %in% c("integer","numeric"))) "numeric"
-            else if (all(cls %in% c("logical"))) "logical" else "character"
-            NA_target <- switch(target, numeric = NA_real_, logical = NA, character = NA_character_)
-            vapply(vals, function(v) {
-              if (is.null(v)) return(NA_target)
-              switch(target,
-                       numeric  = suppressWarnings(as.numeric(v)),
-                       logical  = as.logical(v),
-                       character= as.character(v))
-            }, FUN.VALUE = NA_target)
-          }
-      }
-    }, error = function(...) {
-      vapply(vals, function(v) if (is.null(v)) NA_character_ else as.character(v), character(1))
+  destinations <- names(fields) %||% fields
+  reserved <- c("structured_ok", "structured_data", "structured_valid", "structured_error")
+  for (i in seq_along(fields)) {
+    dest <- .llm_field_name(prefix, destinations[[i]], names(out), reserved, "hoisted field")
+    path <- fields[[i]]
+    values <- lapply(parsed, function(x) {
+      if (is.null(x)) return(NULL)
+      if (grepl("^/|\\[|\\.", path)) .extract_path(x, path) else x[[path]]
     })
-
-      out[[dest_col]] <- col
-    } # end fields loop
+    complex <- vapply(values, function(v) !is.null(v) && !(is.atomic(v) && length(v) == 1L), TRUE)
+    if (isTRUE(allow_list) && any(complex)) {
+      out[[dest]] <- values
+    } else {
+      values[complex] <- list(NULL)
+      out[[dest]] <- .llm_structured_column(values)
+    }
   }
-  # Always return a tibble to play nicely with dplyr verbs
-  if (requireNamespace("tibble", quietly = TRUE)) {
-    tibble::as_tibble(out)
-  } else out
+  tibble::as_tibble(out)
 }
 
-#' Validate structured JSON objects against a JSON Schema (locally)
+.llm_structured_column <- function(values) {
+  # Numeric strings can use exponents in an otherwise numeric column.
+  numeric_text <- vapply(values, function(v) {
+    is.character(v) && nzchar(trimws(v)) && !is.na(suppressWarnings(as.numeric(v)))
+  }, TRUE)
+  if (any(vapply(values, is.numeric, TRUE)) || all(numeric_text | vapply(values, is.null, TRUE))) {
+    values[numeric_text] <- lapply(values[numeric_text], as.numeric)
+  }
+  cast <- lapply(values, function(v) {
+    if (!is.character(v)) return(v)
+    text <- trimws(v)
+    if (grepl("^[-+]?(?:\\d+\\.?|\\d*\\.\\d+)$", text)) return(as.numeric(text))
+    if (text %in% c("true", "false", "TRUE", "FALSE")) return(tolower(text) == "true")
+    v
+  })
+  .llmr_scalar_column(cast, values)
+}
+
+.llm_parse_fields <- function(data, source, fields, schema, validate, prefix = "") {
+  if (is.null(fields) && !is.null(schema)) fields <- .auto_fields_from_schema(schema)
+  out <- llm_parse_structured_col(data, fields, structured_col = source, prefix = prefix)
+  if (!is.null(schema) && isTRUE(validate)) out <- llm_validate_structured_col(out, schema)
+  tibble::as_tibble(out)
+}
+
+#' Validate structured JSON objects against a JSON Schema locally
 #'
-#' Adds `structured_valid` (logical) and `structured_error` (chr) by validating
-#' each row's `structured_data` against `schema`. No provider calls are made.
+#' Validates the parsed JSON in each row against `schema` and adds
+#' `structured_valid` (logical) and `structured_error` (character). It makes
+#' no provider calls.
 #'
 #' @param .data A data.frame with a `structured_data` list-column.
-#' @param schema JSON Schema (R list)
-#' @param structured_list_col Column name with parsed JSON. Default "structured_data".
-#' @return `.data` with two added columns: `structured_valid` (logical) and
-#'   `structured_error` (character; `NA` when valid).
+#' @param schema A JSON Schema as an R list.
+#' @param structured_list_col Column name with parsed JSON. Default
+#'   "structured_data".
+#' @return `.data` with `structured_valid` (logical) and `structured_error`
+#'   (character; `NA` when valid).
 #' @seealso [llm_parse_structured_col()], [llm_fn_structured()]
 #' @export
 llm_validate_structured_col <- function(.data, schema, structured_list_col = "structured_data") {
@@ -642,18 +477,22 @@ llm_validate_structured_col <- function(.data, schema, structured_list_col = "st
 
 #' Vectorized structured-output LLM
 #'
-#' Schema-first variant of [llm_fn()]. It enables structured output on the config,
-#' calls the model via [call_llm_broadcast()], parses JSON, and optionally validates.
+#' Enables structured output on the config, calls the model with
+#' [call_llm_broadcast()], parses the JSON, and optionally validates it. This
+#' is a variant of [llm_fn()].
 #'
 #' @inheritParams llm_fn
-#' @param .schema Optional JSON Schema list; if `NULL`, only JSON object is enforced.
-#' @param .fields Optional fields to hoist from parsed JSON (supports nested paths).
-#' @param .local_only If TRUE, do not send schema to the provider (parse/validate locally).
-#' @param .validate_local If TRUE and `.schema` provided, validate locally.
-#' @return A tibble: the [call_llm_broadcast()] diagnostics plus the parsed
+#' @param .schema Optional JSON Schema. See [enable_structured_output()]
+#'   for how each provider handles a missing schema.
+#' @param .fields Optional fields to extract from parsed JSON. Supports nested
+#'   paths.
+#' @param .local_only Set to `TRUE` to use `.config` as supplied when
+#'   `.rows_per_prompt = 1`. The function uses `.schema` for local validation.
+#' @param .validate_local If TRUE and `.schema` is provided, validate locally.
+#' @return A tibble with the diagnostic columns of [llm_fn()] and the parsed
 #'   structured columns (`structured_ok`, `structured_data`, one column per
-#'   hoisted field, and `structured_valid`/`structured_error` when `.schema` is
-#'   validated locally).
+#'   extracted field, and `structured_valid`/`structured_error` when `.schema`
+#'   is validated locally).
 #' @seealso [llm_fn()], [llm_mutate_structured()], [enable_structured_output()],
 #'   [llm_parse_structured_col()]
 #' @export
@@ -680,7 +519,6 @@ llm_fn_structured <- function(x,
       .schema = .schema, .fields = .fields, .validate_local = .validate_local,
       .rows_per_prompt = .rows_per_prompt, .rowpack_payload = .rowpack_payload,
       .rowpack_recovery = .rowpack_recovery, dots = rlang::dots_list(...))
-    if (requireNamespace("tibble", quietly = TRUE)) return(tibble::as_tibble(out2))
     return(out2)
   }
 
@@ -688,51 +526,50 @@ llm_fn_structured <- function(x,
          else enable_structured_output(.config, schema = .schema)
 
   out  <- llm_fn(x, prompt, .config = cfg, .system_prompt = .system_prompt, ..., .return = "columns")
-  # Auto-hoist all top-level properties if fields not supplied
-  fields_auto <- if (is.null(.fields) && !is.null(.schema)) .auto_fields_from_schema(.schema) else .fields
-  out2 <- llm_parse_structured_col(out, structured_col = "response_text", fields = fields_auto)
-
-  if (!is.null(.schema) && isTRUE(.validate_local)) {
-    out2 <- llm_validate_structured_col(out2, schema = .schema, structured_list_col = "structured_data")
-  }
-  if (requireNamespace("tibble", quietly = TRUE)) tibble::as_tibble(out2) else out2
+  .llm_parse_fields(out, "response_text", .fields, .schema, .validate_local)
 }
 
 #' Data-frame mutate with structured output
 #'
-#' Drop-in schema-first variant of [llm_mutate()]. Produces parsed columns.
+#' A drop-in version of [llm_mutate()] that accepts a schema and produces
+#' parsed columns.
 #'
 #' @inheritParams llm_mutate
-#' @param .schema Optional JSON Schema (R list). When provided, this schema is sent to
-#'   the provider for strict validation and used for local parsing. When `NULL`, only
-#'   JSON mode is enabled (no strict schema validation). The schema should follow
-#'   JSON Schema specification (e.g., with `type`, `properties`, `required`).
+#' @param .schema Optional JSON Schema. LLMR requests the format the
+#'   provider supports. See [enable_structured_output()].
 #' @param .fields Optional character vector of fields to extract from parsed JSON.
-#'   Supports:
+#'   Use one of the following forms.
 #'   \itemize{
 #'     \item Character vector: `c("name", "score")` - extract these fields
-#'     \item Named vector: `c(person_name = "name", rating = "score")` - extract and rename
-#'     \item Nested paths: `c("user.name", "/data/items/0")` - dot notation or JSON Pointer
-#'     \item `NULL` (default): auto-extracts all top-level properties from `.schema`
-#'     \item `FALSE`: skip field extraction (keep only `structured_data` list-column)
+#'     \item Named vector: `c(person_name = "name", rating = "score")` -
+#'       extract and rename
+#'     \item Nested paths: `c("user.name", "/data/items/0")` - dot notation
+#'       or JSON Pointer
+#'     \item `NULL` (default): auto-extracts all top-level properties from
+#'       `.schema`
+#'     \item `FALSE`: skip field extraction (keep only `structured_data`
+#'       list-column)
 #'   }
-#' @param .validate_local If TRUE (default) and `.schema` is provided, each
-#'   parsed object is validated locally against the schema (requires the
-#'   `jsonvalidate` package), adding `structured_valid` and `structured_error`
-#'   columns, exactly as [llm_fn_structured()] does.
+#' @param .validate_local If TRUE (default) and `.schema` is provided, validate
+#'   each parsed object locally against the schema using the `jsonvalidate`
+#'   package. This adds `structured_valid` and `structured_error` columns, as
+#'   in [llm_fn_structured()].
 #'
 #' @section Shorthand syntax:
-#' Like [llm_mutate()], this function supports shorthand syntax:
+#' Like [llm_mutate()], this function supports shorthand syntax.
 #'
 #' \preformatted{
-#' df |> llm_mutate_structured(result = "{text}", .config = cfg, .schema = schema)
-#' df |> llm_mutate_structured(result = c(system = "Be brief.", user = "{text}"), .config = cfg, .schema = schema)
+#' df |> llm_mutate_structured(result = "{text}", .config = cfg,
+#'                             .schema = schema)
+#' df |> llm_mutate_structured(
+#'   result = c(system = "Be brief.", user = "{text}"),
+#'   .config = cfg, .schema = schema)
 #' }
 #'
 #' @return `.data` with the output column, the diagnostic columns, and the parsed
 #'   structured columns (`structured_ok`, `structured_data`, one column per
-#'   hoisted field, and `structured_valid`/`structured_error` when `.schema` is
-#'   validated locally).
+#'   extracted field, and `structured_valid`/`structured_error` when `.schema`
+#'   is validated locally).
 #' @seealso [llm_mutate()], [llm_fn_structured()], [enable_structured_output()],
 #'   [llm_parse_structured_col()], [llm_mutate_tags()]
 #' @export
@@ -752,13 +589,9 @@ llm_mutate_structured <- function(.data,
                             .rowpack_recovery = c("halve_recursive", "halve_once",
                                                 "singletons", "retry_same", "none"),
                             ...) {
-  # Capture whether output was actually provided
   output_missing <- missing(output)
-  # Resolve .before/.after to column name(s) once (see .llm_reloc_name); the
-  # resolved name forwards cleanly to the batched engine and to llm_mutate.
   before_name <- .llm_reloc_name(rlang::enquo(.before), .data)
   after_name  <- .llm_reloc_name(rlang::enquo(.after), .data)
-  # Capture dots for safe forwarding
   dots <- rlang::dots_list(...)
   .batched <- .validate_rows_per_prompt(.rows_per_prompt)
   .rowpack_payload  <- match.arg(.rowpack_payload)
@@ -779,83 +612,49 @@ llm_mutate_structured <- function(.data,
     return(out2)
   }
 
-  # Build the config with structured output enabled (schema = NULL still
-  # requests JSON-object mode, as documented)
-  cfg_structured <- enable_structured_output(.config, schema = .schema)
-  
-  # Call llm_mutate with or without output depending on whether shorthand is used
+  if (!is.null(dots[[".labels"]])) {
+    stop("Use `.labels` for free text only.", call. = FALSE)
+  }
+  args <- list(.data = .data, prompt = prompt, .messages = .messages,
+               .config = enable_structured_output(.config, schema = .schema),
+               .system_prompt = .system_prompt, .before = before_name,
+               .after = after_name, .return = "columns")
   if (output_missing) {
-    # Shorthand: let llm_mutate handle the parsing
-    args <- list(
-      .data = .data,
-      prompt = prompt,
-      .messages = .messages,
-      .config = cfg_structured,
-      .system_prompt = .system_prompt,
-      .return = "columns"
-    )
-    args$.before <- before_name   # resolved name; NULL removes the entry
-    args$.after  <- after_name
-    # Identify the output column by the shorthand mapping name (robust when that
-    # name already exists in .data), not by set-differencing the result columns.
-    output_name <- .llm_shorthand_name(dots)
-    if (is.null(output_name)) {
-      stop("Could not determine output column name from shorthand syntax")
-    }
-    out <- do.call(llm_mutate, c(args, dots))
+    nm <- .llm_shorthand_name(dots)
+    if (is.null(nm)) stop("Could not determine output column name from shorthand syntax")
   } else {
-    # Explicit output: use it directly
-    output_sym <- rlang::ensym(output)
-    args <- list(
-      .data = .data,
-      output = output_sym,
-      prompt = prompt,
-      .messages = .messages,
-      .config = cfg_structured,
-      .system_prompt = .system_prompt,
-      .return = "columns"
-    )
-    args$.before <- before_name   # resolved name; NULL removes the entry
-    args$.after  <- after_name
-    out <- do.call(llm_mutate, c(args, dots))
-    output_name <- rlang::as_name(output_sym)
+    args$output <- rlang::ensym(output)
+    nm <- rlang::as_name(args$output)
   }
-  
-  # Auto-extract fields from schema if not provided
-  fields_auto <- if (is.null(.fields) && !is.null(.schema)) .auto_fields_from_schema(.schema) else .fields
-  
-  # Parse structured output
-  out2 <- llm_parse_structured_col(out,
-                                   structured_col = output_name,
-                                   fields = fields_auto)
-  # Validate locally, matching llm_fn_structured()'s behavior
-  if (!is.null(.schema) && isTRUE(.validate_local)) {
-    out2 <- llm_validate_structured_col(out2, schema = .schema,
-                                        structured_list_col = "structured_data")
-  }
-  if (requireNamespace("tibble", quietly = TRUE)) tibble::as_tibble(out2) else out2
+  raw <- do.call(llm_mutate, c(args, dots))
+  out <- .llm_parse_fields(raw, nm, .fields, .schema, .validate_local)
+  attr(out, "llmr_run") <- attr(raw, "llmr_run")
+  out
 }
 
 #' Parallel experiments with structured parsing
 #'
-#' Enables structured output on each config (if not already set), runs, then parses JSON.
+#' Enables structured output on each config that does not already have it,
+#' runs the experiments, and parses the JSON.
 #'
-#' Character messages may refer to metadata columns of `experiments` (any
-#' column other than `config` and `messages`) as `{column}`. Each such
-#' placeholder is replaced by that row's value, inserted as text. Nothing inside
-#' braces is evaluated, and braces that do not name a column, such as example
-#' JSON or LaTeX, are sent as written. Doubled braces such as `{{column}}` are
-#' also sent as written, so template text from Jinja, Mustache, or Handlebars
-#' reaches the model unchanged. A placeholder that looks like a name but
-#' matches no column is sent as written, with a warning.
+#' Character messages can refer to metadata columns in `experiments` using
+#' `{column}`. Metadata columns are all columns except `config` and
+#' `messages`. Each placeholder is replaced by that row's value as text.
+#' Nothing inside braces is evaluated. Braces that do not name a column,
+#' such as example JSON or LaTeX, are sent as written. So are doubled braces
+#' such as `{{column}}`, allowing template text from Jinja, Mustache, or
+#' Handlebars to reach the model unchanged. A placeholder that looks like a
+#' name but matches no column is sent as written, with a warning.
 #'
 #' @param experiments Tibble with `config` and `messages` list-columns.
 #' @param schema Optional JSON Schema list.
-#' @param .fields Optional fields to hoist from parsed JSON (supports nested paths).
+#' @param .fields Optional fields to extract from parsed JSON. Supports nested
+#'   paths.
 #' @param ... Passed to [call_llm_par()].
 #' @return A tibble of class `llmr_experiment`: the [call_llm_par()] result with
 #'   structured output parsed by [llm_parse_structured_col()] (adds
-#'   `structured_ok`, `structured_data`, and one column per hoisted field).
+#'   `structured_ok`, `structured_data`, and one column per extracted field).
+#'   Use [llm_validate_structured_col()] to check the schema locally.
 #' @seealso [call_llm_par()], [llm_parse_structured_col()],
 #'   [enable_structured_output()]
 #' @export
@@ -871,7 +670,6 @@ call_llm_par_structured <- function(experiments, schema = NULL, .fields = NULL, 
     enable_structured_output(cfg, schema = schema)
   })
 
-  # Infer schema if not provided: look through config$model_params
   effective_schema <- schema
   if (is.null(effective_schema)) {
     for (cfg in ex$config) {
@@ -884,15 +682,12 @@ call_llm_par_structured <- function(experiments, schema = NULL, .fields = NULL, 
     }
   }
 
-  # {column} placeholders are filled from the metadata columns; braces from the
-  # data (example JSON, LaTeX, code) are sent as written and never evaluated.
   ex$messages <- .llmr_fill_experiment_messages(ex)
 
   res <- call_llm_par(ex, ...)
   fields_auto <- if (is.null(.fields) && !is.null(effective_schema)) .auto_fields_from_schema(effective_schema) else .fields
   out <- llm_parse_structured_col(res, structured_col = "response_text", fields = fields_auto, allow_list = TRUE)
-  out2 <- if (requireNamespace("tibble", quietly = TRUE)) tibble::as_tibble(out) else out
+  out2 <- tibble::as_tibble(out)
   class(out2) <- unique(c("llmr_experiment", class(out2)))
   out2
 }
-

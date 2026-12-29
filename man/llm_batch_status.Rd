@@ -8,12 +8,12 @@ llm_batch_status(job)
 }
 \arguments{
 \item{job}{An \code{llmr_batch_job} from \code{\link[=llm_batch_submit]{llm_batch_submit()}}, or the path to one
-saved via \code{state_path}.}
+saved with \code{state_path}.}
 }
 \value{
-A one-row tibble: \code{provider}, \code{batch_id}, \code{status} (provider's
+A one-row tibble with \code{provider}, \code{batch_id}, \code{status} (provider's
 wording; \code{"completed"}/\code{"ended"}/\code{"done"} mean ready), \code{n_total},
-\code{n_completed}, \code{n_failed} (NA where a provider does not report counts).
+\code{n_completed} and \code{n_failed} (NA if the provider does not report counts).
 }
 \description{
 Check the status of a batch job

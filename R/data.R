@@ -1,78 +1,56 @@
-# data.R --------------------------------------------------------------------
-# Documentation for the bundled `anes_2024_personas` example dataset. The data
-# itself is in data/anes_2024_personas.rda; the contract helpers are in
-# personas.R. The reproducibility scripts live under inst/anes-data-prep/.
-
-#' Example participant profiles derived from ANES 2024
+#' Participant profiles from the 2024 American National Election Studies
 #'
-#' A ready-to-use set of 100 participant profiles, used across the LLMR family to
-#' build example synthetic panels and discussions without downloading anything.
-#' Each row is one respondent from the American National Election Studies (ANES)
-#' 2024 Time Series Study, with demographics and a broad battery of political and
-#' social attitudes decoded to their value labels. It is an ordinary data frame:
-#' select columns and filter rows with [dplyr][dplyr::dplyr-package] or base R,
-#' then hand the result to a consumer (for example `FocusGroup::create_agents_from_data()`
-#' or `LLMRpanel::panel_from_personas()`). The helpers [llm_persona_split()],
-#' [llm_persona_overview()], and [llm_persona_demographic_fields()] read the frame.
+#' Each row describes one respondent to the ANES 2024 Time Series Study.
+#' Use [llm_persona_overview()] to compare profiles and [llm_persona_split()]
+#' to read one respondent's answers. FocusGroup and LLMRpanel include the
+#' same data.
 #'
-#' @format A data frame with 100 rows and 125 columns. Column names are short,
-#'   tidy-select-friendly handles. Demographics use a `demo_` prefix
-#'   (`demo_age`, `demo_race_ethnicity`, ...). Attitudes use an `att_<block>_`
-#'   prefix grouping them into a few blocks, so
-#'   `dplyr::select(starts_with("att_iss_"))` grabs a whole block:
+#' @format A data frame with 100 rows and 123 columns. The first 122 columns
+#'   hold text. The prefixes identify groups of questions.
 #'   \itemize{
-#'     \item `att_id_` -- political identity (party id, ideology, vote)
-#'     \item `att_aff_` -- feeling thermometers (candidates, parties, groups)
-#'     \item `att_eval_` -- approval, the economy, personal finances, national mood
-#'     \item `att_iss_` -- issue positions (taxes, immigration, guns, climate,
-#'       health care, abortion, crime, race, foreign policy, trade, ...)
-#'     \item `att_val_` -- trust, social trust, values, democracy
+#'     \item `demo_` covers 17 demographic fields, including age band and
+#'       census region.
+#'     \item `att_id_` covers 9 items on political identity and voting.
+#'     \item `att_aff_` gives 18 feeling thermometer ratings on a 0-100 scale.
+#'     \item `att_eval_` covers 14 evaluations of government and economic
+#'       conditions.
+#'     \item `att_iss_` gives positions on 47 policy issues.
+#'     \item `att_val_` covers 17 items on trust and political values.
 #'   }
-#'   One numeric column, `ideology_score`, is a single conservative--liberal
-#'   dimension (see Details); the rows are sorted by it. Attitude values are
-#'   character labels (`NA` when missing or not applicable). The data frame
-#'   carries a `"dictionary"` attribute (a data frame mapping each handle to its
-#'   question wording, ANES variable code, and block) and a `"demographic_fields"`
-#'   attribute marking the demographic columns.
+#'   Answers retain the ANES value labels. Six seven-point scales give the
+#'   rating and both endpoints in words. Missing and inapplicable answers
+#'   are `NA`. The numeric column `ideology_score` orders the rows from
+#'   liberal to conservative.
+#'
+#'   The `dictionary` attribute links column names to ANES variables and
+#'   question wording. See `wording_status` for the source of each question.
+#'   The `demographic_fields` attribute lists the demographic columns.
+#'   The `build` and `build_audit` attributes document how the data were
+#'   prepared and how many answers are missing in each column.
 #'
 #' @details
-#' The 100 respondents were chosen by diversity sampling (a greedy maximin pass
-#' over a Gower distance, after dropping respondents missing more than a quarter
-#' of the fields), so the set spans the range of demographic and attitudinal
-#' profiles rather than reproducing population proportions. It is example
-#' material; it is NOT a representative sample of the United States, carries no
-#' survey weights, and should not be used for population inference. Each
-#' respondent's own bundle of answers is kept intact (answers are not shuffled
-#' across people), which is what makes a profile read as a coherent person.
-#' Demographics are coarsened (age in bands, broad income and race categories,
-#' census region rather than state); no respondent identifiers, granular
-#' geography, open-ended text, or restricted-use variables are included. Items
-#' concerning sexual orientation and gender identity are excluded by design.
+#' The sample illustrates a range of views. It has no survey weights and
+#' cannot support population estimates. Each of the 4,710 eligible respondents
+#' completed both the pre-election and post-election interviews without using
+#' a paper questionnaire in either one. They answered at least 75 percent of
+#' the selected items. The first profiles covered
+#' categories of party identification, race and ethnicity, and ideology.
+#' Each later profile was chosen to maximize its minimum Gower distance
+#' (a measure of dissimilarity) from the profiles already selected.
+#' Each profile keeps one person's answers and omits respondent identifiers.
 #'
-#' `ideology_score` is a unidimensional ideal point estimated from a graded-
-#' response item-response model over the ordinal attitude items, standardized to
-#' roughly mean 0 and unit scale, and oriented so that low is liberal and high is
-#' conservative (it agrees with the first principal component at r ~= 0.99).
+#' A graded response model fit to 89 attitude items estimates
+#' `ideology_score`. The scores are standardized across all eligible
+#' respondents. The build scripts are in `data-raw/anes_2024_personas/`
+#' in the FocusGroup source package.
 #'
-#' The reproducibility scripts are under `inst/anes-data-prep/` in the installed
-#' package; the raw ANES file is not bundled (it is freely available from ANES).
-#'
-#' @source Derived from the American National Election Studies. 2025. *ANES 2024
-#'   Time Series Study Full Release* \[dataset and documentation\]. August 8,
-#'   2025. \url{https://electionstudies.org/data-center/2024-time-series-study/}.
-#'   A derived product of the ANES public release, distributed for example use;
-#'   it contains no ANES respondent identifiers and no restricted-use data. Work
-#'   that uses these personas should cite ANES as above. The ANES bears no
-#'   responsibility for the analyses or interpretations presented here.
+#' @source American National Election Studies. 2026. *ANES 2024 Time Series
+#'   Study Full Release* \[dataset and documentation\]. May 19, 2026 version.
+#'   \url{https://electionstudies.org/data-center/2024-time-series-study/}.
+#'   Please cite ANES when using these profiles. ANES bears no responsibility
+#'   for the analyses or interpretations presented here.
 #' @examples
 #' data(anes_2024_personas, package = "LLMR")
-#' nrow(anes_2024_personas)
-#' # the data frame is the interface: filter rows, select columns
-#' \donttest{
-#'   if (requireNamespace("dplyr", quietly = TRUE)) {
-#'     library(dplyr)
-#'     conservative <- dplyr::filter(anes_2024_personas, ideology_score > 0.5)
-#'     nrow(conservative)
-#'   }
-#' }
+#' dim(anes_2024_personas)
+#' head(llm_persona_overview(anes_2024_personas))
 "anes_2024_personas"

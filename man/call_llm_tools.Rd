@@ -2,7 +2,7 @@
 % Please edit documentation in R/tools.R
 \name{call_llm_tools}
 \alias{call_llm_tools}
-\title{Call an LLM with tools and run the tool loop}
+\title{Call a model and run the tools it requests}
 \usage{
 call_llm_tools(
   config,
@@ -12,67 +12,97 @@ call_llm_tools(
   max_tool_calls = Inf,
   verbose = FALSE,
   tries = 3L,
-  wait_seconds = 2
+  wait_seconds = 2,
+  on_tool_call = NULL,
+  state = NULL
 )
 }
 \arguments{
-\item{config}{An \link{llm_config} for a generative model.}
+\item{config}{An \code{\link[=llm_config]{llm_config()}} for a generative model.}
 
-\item{messages}{Messages as in \code{\link[=call_llm]{call_llm()}}.}
+\item{messages}{Messages as in \code{\link[=call_llm]{call_llm()}}. The function ignores them when
+resuming from \code{state}.}
 
 \item{tools}{One \code{\link[=llm_tool]{llm_tool()}} or a list of them.}
 
-\item{max_rounds}{Maximum model turns (a turn may contain several tool
-calls). When reached, the last response is returned as-is with a warning.}
+\item{max_rounds}{Maximum number of model turns, including turns before a
+pause. At the limit, the function finishes the last turn's tools, warns
+and returns the last reply.}
 
-\item{max_tool_calls}{Maximum tool executions across the whole loop.
-Exceeding it raises a condition of class \code{llmr_tool_limit} rather than
-continuing to spend; the default is unlimited. Callers enforcing spend
-ceilings (e.g. agent frameworks) can catch that class.}
+\item{max_tool_calls}{Limit on calls with usable arguments, including
+denials and failures. The next such call raises \code{llmr_tool_limit}.}
 
-\item{verbose}{Print each tool invocation as it happens.}
+\item{verbose}{Print tool invocations.}
 
-\item{tries, wait_seconds}{Retry controls passed to \code{\link[=call_llm_robust]{call_llm_robust()}}.}
+\item{tries, wait_seconds}{Retry settings for \code{\link[=call_llm_robust]{call_llm_robust()}}.}
+
+\item{on_tool_call}{A function of \code{call} and \code{loop}. It receives \code{NULL}
+before each model request and a call from \code{\link[=tool_calls]{tool_calls()}} before each
+tool. \code{loop} gives the round, totals below and elapsed \code{seconds}.
+Return \code{NULL} to proceed or \code{list(action = "pause")} to pause.
+For a tool, return \code{list(action = "deny", message = "Denied")} to deny the
+call or \code{list(action = "edit", arguments = list(...))} to replace its
+arguments. The tool result sent to the model starts with
+"The arguments were edited." Errors in \code{on_tool_call} stop the loop.
+To record work as it finishes, set the
+function's \code{on_record} attribute to a function of \verb{round = NULL, tool = NULL}.
+It receives one completed round or one tool result before the loop continues.}
+
+\item{state}{Pass the whole saved \code{tool_loop$state} back with the
+same configuration and tools. Its contents are private. \code{on_tool_call}
+runs again at the paused call if you supply it on resume.}
 }
 \value{
-The final \link{llmr_response}. Its \code{messages} field contains the full
-conversation, including tool results; \code{tool_history} is a tibble of
-executed calls with columns \code{round}, \code{name}, \code{arguments} (JSON), and
-\code{result}; and \code{tool_loop} is a list with \code{model_calls}, \code{sent}, \code{rec}
-(token totals over every internal model call, \code{NA} when the provider
-reported none), \code{tool_calls}, and \code{n_unknown_usage} (model calls whose
-usage was not reported, and so is missing from \code{sent} and \code{rec}). The same values remain available as
-attributes for backward compatibility. Note that \code{tokens(x)} alone covers
-only the final model call.
+An \link{llmr_response} with \code{messages}, \code{tool_history} and
+\code{tool_loop} as fields and attributes. \code{messages} holds the conversation
+through the tool results. \code{tool_history} has columns \code{round}, \code{name},
+\code{arguments} (JSON text) and \code{result}. \code{\link[=tokens]{tokens()}} covers the last turn.
+\code{tool_loop} counts \code{model_calls} and \code{tool_calls}. It sums reported
+tokens in \code{sent} and \code{rec} and counts turns missing either number in
+\code{n_unknown_usage}.
+
+With \code{on_tool_call} or \code{state}, \code{tool_loop} also gives the \code{round} and
+elapsed \code{seconds} since the loop began, including time spent paused.
+Its \code{status} is \code{"done"} when the model requests no tools, \code{"limit"}
+when the loop reaches \code{max_rounds} with more work to do, or \code{"paused"}
+when the hook pauses it. Only a pause returns \code{state}.
+
+With \code{on_tool_call} or \code{state}, each \code{tool_loop$history} entry holds
+\code{round}, \code{id}, \code{name}, \code{arguments}, \code{arguments_raw} for invalid arguments,
+\code{result}, \code{status} and \code{edited}.
+A status of \code{NA} means no denial, refusal or interruption. Check
+\code{result} for tool errors. Each item in \code{tool_loop$records} includes
+the model request and its \code{\link[=llm_response_record]{llm_response_record()}} row in \code{record}.
+If the function cannot build that row, it warns and sets \code{record_error}.
+With \code{on_tool_call} or \code{state}, a failed model round includes
+\code{tool_loop} on the error condition. Errors from your hook pass through unchanged.
 }
 \description{
-Sends \code{messages} together with native tool definitions, executes every tool
-the model calls, feeds the results back, and repeats until the model
-answers in plain text (or \code{max_rounds} is reached). Supported for
-OpenAI-compatible providers (openai, groq, together, deepseek, xai,
-alibaba, zhipu, moonshot, xiaomi, openrouter, meta, ollama) and Anthropic.
-}
-\details{
-A tool call whose arguments are not a valid JSON object, and every tool call
-in a reply cut off by the output-token limit, is not run: the model receives
-an error result instead and can call the tool again. Such calls do not count
-toward \code{max_tool_calls}, and \code{tool_history} records their argument text as
-received.
+This function supports OpenAI chat and compatible services, OpenAI Responses,
+Anthropic and Gemini. It sends an error result for an unknown or failed tool
+and skips calls with invalid arguments or arguments that lose numeric
+precision in R. It also skips all calls in a truncated reply. Skipped calls
+receive error results and do not invoke \code{on_tool_call}.
 }
 \examples{
 \dontrun{
-weather <- llm_tool(
-  function(city) paste0("22C and clear in ", city),
-  name = "get_weather",
-  description = "Current weather for a city.",
-  parameters = list(city = list(type = "string"))
-)
-cfg <- llm_config("groq", "openai/gpt-oss-20b", temperature = 0)
-r <- call_llm_tools(cfg, "What is the weather in Tunis?", tools = weather)
-as.character(r)
-r$tool_history
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
+roll <- llm_tool(function() sample.int(6, 1), "roll", "Roll one die.")
+ask <- function(call, loop) {
+  if (!is.null(call) && readline(paste("Run", call$name, "(y/n)? ")) != "y")
+    return(list(action = "deny", message = "Permission denied."))
+  NULL
+}
+call_llm_tools(cfg, "Roll a die.", roll, on_tool_call = ask)
+
+pause <- function(call, loop) if (!is.null(call)) list(action = "pause")
+r <- call_llm_tools(cfg, "Roll a die.", roll, on_tool_call = pause)
+if (r$tool_loop$status == "paused") {
+  saveRDS(r$tool_loop$state, "turn.rds")
+  call_llm_tools(cfg, NULL, roll, on_tool_call = ask, state = readRDS("turn.rds"))
+}
 }
 }
 \seealso{
-\code{\link[=llm_tool]{llm_tool()}}, \code{\link[=tool_calls]{tool_calls()}}, \code{\link[=call_llm]{call_llm()}}
+\code{\link[=llm_tool]{llm_tool()}}, \code{\link[=tool_calls]{tool_calls()}}
 }

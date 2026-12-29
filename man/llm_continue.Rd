@@ -38,17 +38,17 @@ the assistant's turn (see \code{\link[=llm_render_template]{llm_render_template(
 \item{max_tokens}{Largest number of tokens to generate for each.}
 
 \item{seed}{\code{NULL} for unseeded sampling, or a whole number from 0 to
-4294967294: continuation \code{i} then uses seed \code{seed + i - 1}, so the sample
-can be reproduced on the same llama.cpp build and device.}
+4294967294. Continuation \code{i} uses seed \code{seed + i - 1}, so the sample can
+be reproduced on the same llama.cpp build and device.}
 
 \item{temperature, top_p, top_k, min_p}{Sampling settings; \code{top_k} limits
 sampling to the \code{top_k} most probable tokens, with 0 meaning no limit.}
 
 \item{thinking}{See \code{\link[=llm_render_template]{llm_render_template()}}.}
 
-\item{top_n}{If above 0, also return, for each generated token, its
-log-probability and the \code{top_n} most probable alternatives. llama.cpp
-omits these for a token that is part of a multi-byte character.}
+\item{top_n}{If above 0, also return each generated token's log-probability
+and the \code{top_n} most probable alternatives. llama.cpp omits these for a
+token that is part of a multi-byte character.}
 
 \item{...}{Further llama.cpp \verb{/completion} fields, sent as given (for
 example \code{stop}, \code{grammar}, or \code{logit_bias}).}
@@ -61,25 +61,24 @@ with \code{top_n > 0}, a list column \code{logprobs}. The attribute \code{llmr_l
 records the model, build, device, context, and sampling settings.
 }
 \description{
-Generates continuations of a context whose end the researcher writes: the
-chat template applied to \code{messages} with the assistant's turn starting
-with \code{prefill}, or the raw \code{prompt} followed by \code{prefill}. This shows how
-the model goes on from words put in its mouth, and with \code{n > 1} gives a
-sample of continuations from the same point.
+Generates continuations of a context. The context is the chat template
+applied to \code{messages} with the assistant's turn starting with \code{prefill},
+or the raw \code{prompt} followed by \code{prefill}. With \code{n > 1}, the function
+samples several continuations from the same point.
 }
 \details{
-Unless the arguments or the configuration set them, the model samples from
-its full distribution: temperature 1, with no top-k, top-p, or min-p
-truncation, no repetition penalties, and no other sampler that would alter
-the distribution. llama.cpp's own defaults (top-k 40, top-p 0.95, min-p
-0.05) are not used. Of the configuration's settings, \code{temperature},
-\code{top_p}, \code{top_k}, and \code{min_p} are used when the arguments are not given;
-other generation settings in the configuration are not.
+Unless the arguments or configuration specify otherwise, the model samples
+from its full distribution at temperature 1, without top-k, top-p, or
+min-p truncation, repetition penalties, or other samplers that alter the
+distribution. llama.cpp's own defaults (top-k 40, top-p 0.95, min-p 0.05)
+are not used. When the arguments are not given, the configuration's
+\code{temperature}, \code{top_p}, \code{top_k}, and \code{min_p} are used. Other generation
+settings in the configuration are not used.
 }
 \examples{
-if (llm_local_ready("smollm2-135m")) {
-  cfg <- llm_config("llamacpp", "smollm2-135m")
-  llm_local_start("smollm2-135m", threads = 2)
+if (llm_local_ready("smollm2-360m")) {
+  cfg <- llm_config("llamacpp", "smollm2-360m")
+  llm_local_start("smollm2-360m", threads = 2)
   llm_continue(cfg, messages = "Is coffee good for you?",
                prefill = "Honestly, I am not sure, but", n = 2,
                max_tokens = 20, seed = 110)

@@ -2,7 +2,7 @@
 % Please edit documentation in R/transcript_messages.R
 \name{transcript_as_messages}
 \alias{transcript_as_messages}
-\title{Build a role-flipped message array from a multi-speaker transcript}
+\title{Convert a transcript to messages from one speaker's perspective}
 \usage{
 transcript_as_messages(
   transcript,
@@ -15,53 +15,47 @@ transcript_as_messages(
 )
 }
 \arguments{
-\item{transcript}{A data.frame/tibble with character columns \code{speaker} and
-\code{text}, in chronological order.}
+\item{transcript}{A data frame or tibble with character columns \code{speaker}
+and \code{text}, in chronological order. The function replaces missing text
+with \code{""} and stops if a speaker is missing.}
 
-\item{speaker}{The current speaker's id (matched against \code{transcript$speaker}).
-Rows with this speaker become \code{assistant} turns; all others become labeled
-\code{user} turns.}
+\item{speaker}{The current speaker's ID, matched against
+\code{transcript$speaker}. Rows with this speaker become \code{assistant} turns;
+all others become labeled \code{user} turns.}
 
-\item{system}{Optional system text (persona, standing instructions) placed as
-the leading \code{system} message. \code{NULL} to omit.}
+\item{system}{Optional system text, such as a persona and standing
+instructions, placed as the leading \code{system} message. \code{NULL} to omit.}
 
-\item{instruction}{Optional trailing instruction (current question, "your
-turn" cue) placed as the final \code{user} message. \code{NULL} to omit.}
+\item{instruction}{Optional trailing instruction, such as the current
+question or a "your turn" cue, placed as the final \code{user} message.
+\code{NULL} to omit.}
 
-\item{label}{A function \code{(speaker_id) -> prefix} producing the in-content
-label for other speakers' turns; the default renders \code{"<id>: "}. The
-speaker's own turns are never labeled.}
+\item{label}{A function \code{(speaker_id) -> prefix} that supplies the text
+label for other speakers' turns. The default labels turns as \code{"<id>: "}.
+The speaker's own turns are never labeled.}
 
-\item{sanitize}{If \code{TRUE} (default), strip forged role headers and chat
-control tokens from other speakers' text before embedding.}
+\item{sanitize}{If \code{TRUE} (default), replace the colon in role headers
+and remove chat control tokens such as \verb{<|im_start|>} from other
+speakers' text.}
 
-\item{ensure_final_user}{If \code{TRUE} (default) and no \code{instruction} is supplied
-and the last turn is the speaker's own (an \code{assistant} turn), append a
-minimal \code{user} cue so the array ends on a user turn (a sound next-turn
-generation boundary). Set \code{FALSE} for verbatim archival conversion. Missing
-\code{text} is coerced to \code{""}; a missing \code{speaker} is an error.}
+\item{ensure_final_user}{The default \code{TRUE} appends a \code{user} message
+containing \code{"(continue)"} when the last turn is the selected speaker's
+and \code{instruction} is \code{NULL} or empty. Set \code{FALSE} to leave off this cue.}
 }
 \value{
-A list of message objects (\code{list(role=, content=)}) suitable for
-\code{\link[=call_llm]{call_llm()}}, guaranteed alternating and user-leading after any system.
+A list of message objects (\code{list(role=, content=)}) for
+\code{\link[=call_llm]{call_llm()}}. After any system message, the conversation starts with
+a user message and alternates user and assistant roles.
 }
 \description{
-Renders a shared, speaker-attributed transcript into a message array from
-one speaker's point of view, the way a stateful chat is post-trained to read
-it: the current speaker's own past turns become \code{assistant} messages (their
-own voice), and every other speaker's turns become \code{user} messages labeled
-with the speaker's name. An optional \code{system} block (persona, instructions)
-leads the array, and an optional \code{instruction} (the current question or "your
-turn" cue) closes it as a trailing \code{user} message. The result is passed
-through \code{\link[=ensure_alternating_messages]{ensure_alternating_messages()}} so it is provider-safe.
+The selected speaker's past turns become \code{assistant} messages. Other
+speakers' turns become \code{user} messages labeled with their names.
 }
 \details{
-Putting the speaker's own turns in the \code{assistant} role gives the model a
-structural handle on "what I already said", which reduces self-repetition in
-multi-agent conversations relative to flattening the whole transcript into one
-\code{user} block. Other speakers' text stays in \code{user} turns (never \code{assistant}),
-which preserves the trust boundary and is sanitized against forged role
-headers.
+You can add a \code{system} message at the start and an \code{instruction} at the
+end. \code{\link[=ensure_alternating_messages]{ensure_alternating_messages()}} joins adjacent turns with the same
+role and adds a leading user message when the first turn is an assistant
+turn.
 }
 \examples{
 tx <- data.frame(

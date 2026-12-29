@@ -2,28 +2,33 @@
 % Please edit documentation in R/generics.R
 \name{diagnostics}
 \alias{diagnostics}
-\title{Machine-readable diagnostics for an LLMR-family result object}
+\alias{diagnostics.llmr_response}
+\alias{diagnostics.llmr_experiment}
+\title{Machine-readable diagnostics for results from LLMR or related packages}
 \usage{
 diagnostics(x, ...)
+
+\method{diagnostics}{llmr_response}(x, ...)
+
+\method{diagnostics}{llmr_experiment}(x, ...)
 }
 \arguments{
-\item{x}{An LLMR experiment or an object returned by an LLMR method package.}
+\item{x}{A reply, an experiment, a frame with a run summary or an
+object returned by an LLMR method package.}
 
 \item{...}{Passed to methods.}
 }
 \value{
-A method-defined object, by convention a tibble of diagnostic values.
+For a reply, returns a \code{\link[=llm_response_record]{llm_response_record()}} row with \code{reused}.
+For an experiment, returns \code{\link[=llm_usage]{llm_usage()}} with \code{n_reused} added. A coded
+data frame gives one row per \code{output} with \code{n_calls}, \code{n_failed},
+\code{n_truncated}, \code{n_filtered}, \code{n_unmatched} and \code{n_reused}. For both
+kinds of run, \code{n_reused} counts replies read from the log. \code{first_reused}
+and \code{last_reused} give the earliest and latest original reply dates
+in UTC, or \code{NA} if none are available.
 }
 \description{
-A shared generic across the LLMR method packages. It returns the small,
-machine-readable set of health numbers behind a result object (the part you
-would assert in a test or drop into a table), as distinct from \code{\link[=report]{report()}},
-which drafts methods-section prose.
-}
-\details{
-LLMR defines the generic and an erroring default only. The method packages
-(LLMRcontent, LLMRpanel) provide the implementations,
-each returning a tibble of the key numbers for its own result classes.
+Inspect token counts on a reply or outcomes across a run.
 }
 \examples{
 # A method package defines a method for its own result class:

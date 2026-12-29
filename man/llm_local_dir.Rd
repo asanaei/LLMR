@@ -10,11 +10,11 @@ llm_local_dir()
 The directory path (it may not exist yet).
 }
 \description{
-Local models, the llama.cpp server binary, server logs, and a manifest of
-what is installed live in one directory. It is, in order of precedence, the
-\code{llmr.local_dir} option, the \code{LLMR_LOCAL_DIR} environment variable, or the
-user cache directory that \code{\link[tools:userdir]{tools::R_user_dir()}} reports for LLMR. Files
-there can be removed with \code{\link[=llm_local_uninstall]{llm_local_uninstall()}}.
+The directory holds local models, the llama.cpp server binary, server
+logs, and a manifest of what is installed. Its location is the
+\code{llmr.local_dir} option, the \code{LLMR_LOCAL_DIR} environment variable, or
+the user cache directory reported by \code{\link[tools:R_user_dir]{tools::R_user_dir()}} for LLMR, in
+that order. Use \code{\link[=llm_local_uninstall]{llm_local_uninstall()}} to remove files from it.
 }
 \examples{
 llm_local_dir()

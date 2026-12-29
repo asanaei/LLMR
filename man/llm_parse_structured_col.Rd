@@ -13,32 +13,31 @@ llm_parse_structured_col(
 )
 }
 \arguments{
-\item{.data}{data.frame/tibble}
+\item{.data}{A data frame or tibble.}
 
-\item{fields}{Character vector of fields or named vector (dest_name = path).}
+\item{fields}{Character vector of fields, or a named vector with
+destination names and paths (dest_name = path).}
 
-\item{structured_col}{Column name to parse from. Default "response_text".}
+\item{structured_col}{Name of the column to parse. Default "response_text".}
 
-\item{prefix}{Optional prefix for new columns.}
+\item{prefix}{Optional prefix for extracted column names.}
 
-\item{allow_list}{Logical. If TRUE (default), non-scalar values (arrays/objects)
-are hoisted as list-columns instead of being dropped. If FALSE, only scalar
-fields are hoisted and non-scalars become NA.}
+\item{allow_list}{If \code{allow_list = TRUE} (the default), extract non-scalar
+values (arrays or objects) as list-columns. Otherwise, extract only
+scalars and set non-scalars to \code{NA}.}
 }
 \value{
-\code{.data} with diagnostics and one new column per requested field.
+\code{.data} with the two added columns and one column per requested
+field.
 }
 \description{
-Extracts fields from a column containing structured JSON (string or list) and
-appends them as new columns. Adds \code{structured_ok} (logical) and \code{structured_data} (list).
+Extracts fields from a column of JSON strings or lists and adds them as
+columns. It also adds \code{structured_ok} (logical) and \code{structured_data}
+(list).
 }
 \details{
-\itemize{
-\item Supports nested-path extraction via dot/bracket paths (e.g., \code{a.b[0].c})
-or JSON Pointer (\code{/a/b/0/c}).
-\item When \code{allow_list = TRUE}, non-scalar values become list-columns; otherwise
-they yield \code{NA} and only scalars are hoisted.
-}
+Nested fields can use dot/bracket paths (e.g., \code{a.b[0].c}) or JSON
+Pointer (\code{/a/b/0/c}).
 }
 \examples{
 df <- data.frame(response_text = '{"score": 5, "label": "good"}')

@@ -1,107 +1,59 @@
 ---
-title: "Simple chat with LLMR"
+title: "Keep a conversation in R"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Simple chat with LLMR}
+  %\VignetteIndexEntry{Keep a conversation in R}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
-)
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
 ```
 
-A stateful conversation is useful when a later question depends on earlier
-instructions or replies. `chat_session()` retains that context across turns and
-provides access to the resulting conversation history.
+`chat_session()` stores the conversation in R. Each time you ask a
+question it sends the full history, so a long exchange can cost more
+per turn. The calls below use a DeepSeek key.
 
-The examples use two DeepSeek models and two Groq-hosted models. To run them,
-set `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, and `LLMR_RUN_VIGNETTES=true` in the R
-environment.
-
-## DeepSeek: deepseek-chat
-```{r}
+```{r chat}
 library(LLMR)
-
-cfg_ds <- llm_config(
-  provider = "deepseek",
-  model    = "deepseek-chat"
-)
-
-chat_ds <- chat_session(cfg_ds, system = "Be concise.")
-chat_ds$send("Say a warm hello in one short sentence.")
-chat_ds$send("Now say it in Esperanto.")
+cfg <- llm_config("deepseek", "deepseek-flash", thinking = FALSE)
+chat <- chat_session(cfg, system = "Use short sentences.")
+chat
 ```
 
-## DeepSeek: deepseek-reasoner
-```{r}
-cfg_reason <- llm_config(
-  provider = "deepseek",
-  model    = "deepseek-reasoner"
-)
-
-chat_reason <- chat_session(cfg_reason, system = "Be concise.")
-chat_reason$send("Name one interesting fact about honey bees.")
+```{r send, eval = live}
+first <- chat$send("Suggest a survey question about commuting.")
+second <- chat$send("Translate that question into Spanish.")
+as.data.frame(chat)
+summary(chat)
 ```
 
-## Groq: llama-3.1-8b-instant
-```{r}
-cfg_groq1 <- llm_config(
-  provider = "groq",
-  model    = "llama-3.1-8b-instant"
-)
+`$send()` prints the reply and returns its text invisibly.
+Set `quiet = TRUE` when creating the session to skip printing.
+`summary()` counts exchanges and adds the token counts the provider
+reported. `chat$usage_unknown()` counts replies missing either count.
 
-chat_groq1 <- chat_session(cfg_groq1, system = "Be concise.")
-chat_groq1$send("Give me a single-sentence fun fact about volcanoes.")
+## Keep a translation in a separate field
+
+`$send_structured()` returns the parsed answer invisibly. DeepSeek
+receives a request for JSON, so name the fields in the question too.
+LLMR checks the schema locally when `jsonvalidate` is installed.
+
+```{r schema}
+schema <- list(type = "object",
+               properties = list(english = list(type = "string"),
+                                 spanish = list(type = "string")),
+               required = list("english", "spanish"), additionalProperties = FALSE)
 ```
 
-## Groq: openai/gpt-oss-20b
-```{r}
-cfg_groq2 <- llm_config(
-  provider = "groq",
-  model    = "openai/gpt-oss-20b"
-)
-
-chat_groq2 <- chat_session(cfg_groq2, system = "Be concise.")
-chat_groq2$send("Share a short fun fact about octopuses.")
+```{r translate, eval = live}
+pair <- chat$send_structured("Return both questions as JSON with english and spanish fields.",
+                              schema)
+pair$spanish
+chat$reset()
+chat$history_df()
 ```
 
-## Using the chat history
-
-Chat sessions remember context automatically:
-
-```{r}
-chat_ds$send("What did I ask you to do in my first message?")
-# The model can reference the earlier "Say a warm hello" request
-```
-
-## Inspect the full conversation
-
-```{r}
-# View all messages
-as.data.frame(chat_ds)
-
-# Get summary statistics
-summary(chat_ds)
-```
-
-## Structured chat in one call (DeepSeek example)
-```{r}
-schema <- list(
-  type = "object",
-  properties = list(
-    answer     = list(type = "string"),
-    confidence = list(type = "number")
-  ),
-  required = list("answer", "confidence"),
-  additionalProperties = FALSE
-)
-
-chat_ds$send_structured(
-  "Return an answer and a confidence score (0-1) about: Why is the sky blue?",
-  schema
-)
-```
+A reset clears the token totals and returns the conversation to its
+starting system message. Use a separate session for each respondent.

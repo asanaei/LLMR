@@ -7,7 +7,7 @@
 llm_parse_tags(x, tags)
 }
 \arguments{
-\item{x}{Character scalar or \link{llmr_response}.}
+\item{x}{A single string or \link{llmr_response}.}
 
 \item{tags}{Character vector of tag names to extract.}
 }
@@ -16,9 +16,9 @@ A named list of extracted tag values, or \code{NULL} when no requested tag
 is found.
 }
 \description{
-Extracts simple XML-like tags from a character scalar or \link{llmr_response}, such
-as \verb{<age>21</age>} and \verb{<job>student</job>}. This is intended for soft
-structured output, not full XML validation.
+Extracts simple XML-like tags from a single string or \link{llmr_response}, such
+as \verb{<age>21</age>} and \verb{<job>student</job>}. Use it for simple structured
+output; it is not intended for full XML validation.
 }
 \examples{
 llm_parse_tags("<age>21</age><job>student</job>", tags = c("age", "job"))

@@ -2,48 +2,62 @@
 % Please edit documentation in R/log_read.R
 \name{llm_log_read}
 \alias{llm_log_read}
-\title{Read an LLMR audit log into records and a manifest}
+\title{Read model calls from a log}
 \usage{
-llm_log_read(log)
+llm_log_read(log, strict = TRUE)
 }
 \arguments{
-\item{log}{Path to a JSONL audit log.}
+\item{log}{Path to a JSONL log.}
+
+\item{strict}{If \code{TRUE} (the default), stop at the first unreadable record.
+If \code{FALSE}, skip damaged lines and warn with their numbers.}
 }
 \value{
-A list with \code{records} (a list of \code{list(raw=, rec=)}, one per
-nonblank line) and \code{manifest} (a tibble with \code{idx}, \code{ts}, \code{kind},
-\code{provider}, \code{model}, \code{model_version}, \code{status}, \code{schema_version},
-\code{has_payload}, \code{request_hash}, \code{record_hash}, and \code{line}, the record's
-line number in the file).
+An \code{llmr_experiment} data frame with one row per reply or failed
+call. A batch request gets its row when the result is in the log.
+
+The columns include \code{provider}, \code{model}, \code{messages} and \code{response_text}.
+\code{success}, \code{finish_reason}, token counts, \code{duration}, \code{response_id},
+\code{error_message} and \code{status_code} are as in \code{\link[=call_llm_par]{call_llm_par()}}.
+\code{ts} gives the time in UTC, \code{kind} the type of call and \code{model_version}
+the model the server reported.
+
+\code{response} holds the \link{llmr_response} parsed from the original reply
+without user edits. Failed calls and records without a body have
+\code{NULL} here. Version 1.0 records keep the available text and counts.
+Missing values are \code{NA} in ordinary columns and \code{NULL} in list columns.
+
+To ask another model, select the \code{messages} column of text requests,
+add a \code{config} list-column and pass the frame to \code{\link[=call_llm_par]{call_llm_par()}}.
+LLMR leaves \code{messages} empty when it cannot recover a text request,
+including turns with attachments or tool results.
+
+The list-column \code{record} holds everything the log has about the call.
+For the first row, \code{record[[1]]$request} is the request without
+credentials and file contents, \code{record[[1]][["response"]]} the original
+reply and \code{record[[1]]$files} the paths of attached files.
 }
 \description{
-Parses a JSONL audit log written by \code{\link[=llm_log_enable]{llm_log_enable()}} into its records and a
-per-record manifest tibble. Each manifest row carries the call's metadata, a
-\code{record_hash} over the verbatim log line (tamper evidence), and, where the
-request body was logged, a \code{request_hash} identifying the call. The
-\code{request_hash} is computed through \code{\link[=llm_request_hash]{llm_request_hash()}} over the call's
-canonical turns and generation parameters, so a call read from a log and the
-same call described by a config hash identically.
-}
-\details{
-Reading is strict: a line that is not a JSON object, or a record whose
-metadata fields are not single values, stops with an error that names the
-line of the file, the field, and the reason. Blank lines are ignored but
-still counted, so the line numbers match the file.
+\code{llm_log_read()} reads the file written by \code{\link[=llm_log_enable]{llm_log_enable()}} into a data
+frame. Use it to inspect the replies or parse them again.
+\code{\link[=llm_usage]{llm_usage()}}, \code{\link[=llm_failures]{llm_failures()}} and \code{\link[=report]{report()}} accept this table.
+\code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}} and \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}} read \code{response_text}.
+\code{\link[=parse_embeddings]{parse_embeddings()}} reads vectors from the embedding rows.
 }
 \examples{
-# In practice the log comes from llm_log_enable("study.jsonl"); here one
-# record written by hand.
+# Inspect a file with one record.
 log <- tempfile(fileext = ".jsonl")
 writeLines(paste0(
-  '{"ts":"2026-06-01T10:00:01+0000","schema_version":"1.0","kind":"call",',
-  '"provider":"openai","model":"gpt-4o-mini","status":200,',
+  '{"ts":"2026-12-20T10:00:01+0000","schema_version":"1.0","kind":"call",',
+  '"provider":"openai","model":"gpt-6-luna","status":200,',
   '"request":{"messages":[{"role":"user","content":"Capital of France?"}],',
-  '"temperature":0},"usage":{"sent":5,"rec":1},',
+  '"reasoning_effort":"none"},"usage":{"sent":5,"rec":1},',
   '"response_id":"r-1","text":"Paris"}'), log)
 read <- llm_log_read(log)
-read$manifest
+read$response_text
+read$record[[1]]$usage
+llm_usage(read)
 }
 \seealso{
-\code{\link[=llm_request_hash]{llm_request_hash()}}, \code{\link[=llm_log_enable]{llm_log_enable()}}
+\code{\link[=llm_log_enable]{llm_log_enable()}}
 }

@@ -1,174 +1,186 @@
 ---
 name: llmr
-description: One provider-neutral configuration and call interface for language-model research in R, from single calls to parallel and batch experiments with call logging.
+description: Code text, compare models and repeat studies with language models in R.
 ---
 
-# LLMR -- usage capsule
+# LLMR in R
 
-This capsule summarizes how to use the package correctly. For more detail, see
-the vignettes `quickstart`, `tidy-and-structured`, `about-schema`,
-`interactive-calls`, `reproducibility-and-cost`, and `experiments`.
+Install with `install.packages("LLMR")`. A hosted call sends data to a
+provider and may cost money. Keep keys in `~/.Renviron`. LLMR looks for
+`<PROVIDER>_API_KEY` and then `<PROVIDER>_KEY` at call time. A missing key
+is an error. Never put a key in code or print it. See `vignette("setup")`.
 
-## Install and keys
-
-```r
-install.packages("LLMR")    # CRAN; dev: remotes::install_github("asanaei/LLMR")
-```
-
-Keys come from environment variables (`GROQ_API_KEY`, `OPENAI_API_KEY`,
-`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, ...). Never put
-a literal key in code; `llm_config()` resolves the provider's variable by
-default, and configs print masked. A missing key errors at call time --
-report it, do not work around it.
-
-## Core API
+## Ask one question
 
 ```r
-llm_config(provider, model, api_key = NULL, troubleshooting = FALSE,
-           base_url = NULL, embedding = NULL, no_change = FALSE, ...)
-  # common generation settings: temperature, max_tokens, top_p, seed, logprobs,
-  # top_logprobs, thinking_budget, timeout, cache; api_url for any
-  # OpenAI-compatible server (vLLM, llama.cpp, localhost)
-call_llm(config, messages, verbose = FALSE)      # -> llmr_response
-as.character(x); tokens(x); finish_reason(x)
-
-# tidy verbs over data frames
-llm_fn(x, prompt, .config, ...)
-llm_mutate(.data, output, prompt, .config, ...)  # + llm_mutate_structured()
-enable_structured_output(config, schema = NULL, ...)
-llm_parse_structured(x); llm_parse_structured_col(.data, ...)
-
-# scale
-build_factorial_experiments(...); call_llm_par(experiments, ...)
-call_llm_broadcast(config, messages, ...); llm_par_resume(...)
-llm_batch_submit(config, messages, state_path = NULL)   # provider batch API;
-                                        # pricing and delay are provider-defined
-llm_batch_status(job); llm_batch_fetch(job); llm_batch_cancel(job)
-
-# interactive layer
-llm_tool(fn, name, description, parameters = NULL, required = NULL)
-call_llm_tools(config, messages, tools, max_rounds = 8L,
-               max_tool_calls = Inf, ...)   # x$tool_loop records total spend
-call_llm_stream(config, messages, callback = ..., verbose = FALSE)
-llm_logprobs(x)
-
-# embeddings
-get_batched_embeddings(texts, embed_config, ...)
-
-# local models (llama.cpp on this computer; downloads only on request)
-llm_local_install(model = "qwen3-0.6b", accept_license = FALSE)   # asks first
-llm_local_models(); llm_local_status(); llm_local_ready(model)
-llm_config("llamacpp", model, thinking = FALSE)   # chat, stream, schema, tools
-llm_next_token(config, messages = NULL, prompt = NULL, prefill = NULL,
-               top_n = 20, full = FALSE)          # next-token distribution
-llm_continue(config, messages, prefill, n = 1, temperature = NULL, seed = NULL)
-llm_score(config, continuation, messages = NULL, prompt = NULL)
-llm_choice_probs(config, options, ...); llm_tokenize(); llm_render_template()
-
-# reproducibility
-llm_log_enable(path, include_messages = TRUE); llm_log_disable()
-llm_replicate(.data, output, prompt, .config, .times = 3, ...)
-llm_agreement(.data, cols = NULL, prefix = NULL)
-llm_usage(x, price_table = NULL); report(x, ...)
-llm_hash(x)        # the stable content hash used across these packages
-chat_session(config, system = NULL, ...)
-```
-
-## Messages: three accepted shapes
-
-```r
-"one user turn"
-c(system = "be terse", user = "the question")          # named multi-role
-c(user = "describe this", file = "path/to/image.png")  # multimodal
-```
-
-## Common usage patterns
-
-```r
-cfg <- llm_config("groq", "openai/gpt-oss-20b", temperature = 0)
+library(LLMR)
+cfg <- llm_config("groq", "openai/gpt-oss-20b", reasoning_effort = "low")
 r <- call_llm(cfg, c(system = "One word only.", user = "Capital of Chile?"))
-
-# data-frame annotation (the workhorse)
-df <- data.frame(text = c("I loved every minute.", "A dreadful, boring slog."))
-out <- llm_mutate(df, sentiment,
-                  prompt = "One word, positive or negative: {text}",
-                  .config = cfg)
-llm_usage(out); llm_failures(out)
-
-# schema-enforced output
-schema <- list(type = "object",
-               properties = list(stance = list(type = "string",
-                                               enum = list("pro", "anti"))),
-               required = list("stance"))
-out <- llm_mutate_structured(df, ans, prompt = "...{text}",
-                             .config = cfg, .schema = schema)
-
-# comparative experiment with a call log
-cfg2 <- llm_config("groq", "llama-3.1-8b-instant", temperature = 0)
-design <- build_factorial_experiments(
-  configs = list(cfg, cfg2),
-  user_prompts = c("Summarize the Apollo program.",
-                   "Summarize the Manhattan Project."),
-  repetitions = 2
-)
-log_path <- tempfile(fileext = ".jsonl")
-llm_log_enable(log_path)
-study <- call_llm_par(design)
-llm_log_disable()
-llm_usage(study)
-llm_failures(study)
-report(study)
+as.character(r)
+finish_reason(r)
+tokens(r)
+r$adjustments
+r$model_version
 ```
 
-## Rules and provider facts
+`call_llm()` accepts a string, a vector named by role, or a list of
+`list(role = ..., content = ...)` turns. For a model that reads images,
+try `call_llm(llm_config("openai", "gpt-6-luna"), c(user = "Describe the plot.", file = "plot.png"))`.
+A chat reply is an `llmr_response`. `r$ts` gives its original time.
 
-- Choose temperature for the estimand: `temperature = 0` for single-label
-  annotation; for replication runs leave sampling on and use
-  `llm_replicate()` + `llm_agreement()` (Krippendorff alpha).
-- Strict JSON-schema mode is provider-gated: openai/groq/together/xai/
-  openrouter/meta/ollama take real schemas (auto-hardened:
-  `additionalProperties: false`, required filled);
-  deepseek/alibaba/zhipu/moonshot get JSON-object mode with local
-  validation. Anthropic uses a schema tool; Gemini uses
-  `responseJsonSchema`.
-- Meta (`"meta"`; key `META_API_KEY` or `MODEL_API_KEY`):
-  Contributor mode is a separate model id ending in `-contributor`
-  (e.g. `"muse-spark-1.3-contributor"`). It is far cheaper but lets Meta
-  train on prompts and replies and has a lower rate limit. Never pick it for personal, confidential, or IRB-protected
-  data unless the user asks for it. Muse Spark always reasons;
-  `reasoning_effort = "none"`, `stop`, and `logprobs` are refused.
-- Logprobs: openai and deepseek expose them; support elsewhere varies by
-  model and endpoint (an unsupported endpoint returns a provider error);
-  anthropic has none.
-- `tokens(x)` covers one call; after `call_llm_tools()` read
-  `x$tool_loop` for total loop spend.
-- Failed rows in tidy verbs carry diagnostics (`llm_failures()`); braces in
-  user text are safe everywhere.
-- Local/open-weight: provider `"llamacpp"` after `llm_local_install()`;
-  any OpenAI-compatible endpoint via
-  `llm_config(..., api_url = "http://localhost:8000/v1/chat/completions")`;
-  or provider `"ollama"`.
-- Local models: never install without the user's agreement
-  (`accept_license = TRUE` only when the user has said yes). Token-level
-  functions need `"llamacpp"`. `llm_continue()` samples from the full
-  distribution unless a temperature is set; a config with `temperature = 0`
-  makes every continuation identical. Chat options start without a leading
-  space (`"Yes"`); mid-sentence options usually start with one (`" Paris"`).
-  GPU and CPU log-probabilities differ in the first decimal (up to about
-  0.2 nats); repeats on one device and build are identical. Report the
-  `llmr_local` attribute (model sha256, build, device) and compare numbers
-  only from the same device (and machine type, for the CPU). `top_n` is the
-  number of alternatives returned; `top_k` in `llm_continue()` is sampling.
-- Local embeddings: `bge-m3` takes no task prefix (`task =` errors);
-  `embeddinggemma-2` takes `task =` (default "similarity"; "search_query" /
-  "document" for retrieval) and `dimensions = 512/256/128`.
-- Retries: `tries`/`wait_seconds` on robust/parallel paths honor
-  Retry-After; permanent errors fail fast.
+Thinking counts against `max_tokens`. Set `reasoning_effort` on models
+that take it. Use `thinking = FALSE` where the model can turn it off.
+Claude models that think by default get a 16000-token cap unless you
+set one. Check `adjustments` for omitted settings. If you vary a setting
+the model rejects, rejected rows fail before sending. With a custom
+`api_url`, supply settings your server accepts.
 
-## Error meanings
+## Code a data frame
 
-- "Missing API key. Set environment variable ..." -> export the named
-  variable; do not paste keys into code.
-- 400 with "logprobs is not supported" -> that model rejects the flag.
-- `llmr_tool_limit` condition -> `max_tool_calls` cap reached mid-loop.
-- Batch "not finished" -> poll `llm_batch_status()`; fetch later.
+```r
+rides <- data.frame(text = c("Fares doubled.", "Add a night bus.", "Too late."),
+                    human = c("fare", "timing", NA))
+ask <- "Classify this comment. Reply fare or timing. {text}"
+labels <- c("fare", "timing")
+llm_preview(rides, ask, .config = cfg, .labels = labels)
+llm_log_enable("rides.jsonl", reuse = TRUE)
+coded <- llm_mutate(rides, topic, ask, .config = cfg, .labels = labels)
+llm_log_disable()
+coded[c("topic", "topic_raw", "topic_ok", "topic_finish")]
+llm_usage(coded)
+llm_failures(coded)
+diagnostics(coded)
+cat(report(coded))
+llm_agreement(coded, cols = "topic", reference = "human")$reference
+```
+
+Write the choices in the message. `.labels` matches whole replies.
+Character choices give a factor and numeric choices give numbers.
+An unmatched reply gives `NA` even when `topic_ok` is true.
+`accuracy` counts unresolved replies as errors. `accuracy_resolved`
+excludes them. Both exclude missing hand codes.
+
+For a vector, use `llm_fn(rides$text, "Summarize {x}", cfg)`.
+For a data frame, `llm_mutate(rides, short = "Summarize {text}", .config = cfg)`
+adds diagnostics by default. Set `.na_action = "skip"` for missing
+inputs in plain text mode. `.rows_per_prompt = 2` groups rows. Look for
+`short_rowpack`, `short_rpn` and `short_rpi` when rows share a reply.
+
+## Reuse the log
+
+```r
+calls <- llm_log_read("rides.jsonl")
+llm_usage(calls)
+llm_failures(calls)
+cat(report(calls))
+llm_log_enable("rides.jsonl", reuse = "only")
+again <- llm_mutate(rides, topic, ask, .config = cfg, .labels = labels)
+llm_log_disable()
+diagnostics(again)$n_reused
+```
+
+Each row represents a reply or a failed call. `calls$record[[1]]` holds all
+the log has about the first one: `request`, `response`, and `files` for
+attachments. Protect the log. It stores messages and raw replies by default.
+`include_messages = FALSE` omits both and prevents reuse. Each time you
+open the path, identical requests start at draw one. `reuse = FALSE`
+sends every call. `TRUE` sends only missing calls. `"only"` sends none
+and reports a miss as `llmr_reuse_miss` or a failed row. A reused reply
+keeps its original usage. Chat replies have `reused = TRUE`. Streams
+repeat the callback with the saved chunks. Local token calls can reuse
+replies without a running server. Keep the same batch size for embeddings.
+At 12 bytes per number, 1,000 vectors of length 1,536 take about 18 MB.
+Use `parse_embeddings(calls)` on rows for one embedding model.
+
+Pass `calls` to `llm_parse_structured_col()` or `llm_parse_tags_col()` to
+parse text again. To ask another model, select the `messages` column of
+complete text requests, add a `config` list-column and call `call_llm_par()`.
+Leave `memoize` off for reuse. See `?llm_log_enable` for limits and for
+logging in workers you start yourself.
+
+## Extract fields and repeat measurements
+
+```r
+schema <- list(type = "object", properties = list(
+  topic = list(type = "string", enum = as.list(labels))),
+  required = list("topic"), additionalProperties = FALSE)
+draws <- llm_replicate(rides, answer, ask, cfg, .times = 3,
+                       .structured = TRUE, .schema = schema)
+scores <- llm_agreement(draws, prefix = "topic", reference = "human", levels = labels)
+scores$summary
+scores$by_label
+scores$confusion
+tagged <- llm_mutate(rides, answer = "Give a topic and reason. {text}",
+                     .tags = c("topic", "reason"), .config = cfg)
+```
+
+For one draw, use `llm_mutate()` with `.structured = TRUE` and `.schema`.
+Check `structured_ok` for parsing and `structured_valid` for validation
+with jsonvalidate. Use `enum` for JSON fields. Reserve `.labels` for
+free text. For tags, inspect `tags_ok` and the extracted values.
+
+OpenAI accepts schemas on Chat and Responses. Claude uses native JSON
+on Sonnet and Opus from 5.5 and a schema tool on Haiku 5.5. Gemini uses
+`responseJsonSchema`. On DeepSeek, describe every JSON field in the
+message and validate locally. See `vignette("about-schema")`.
+
+## Compare models and manage costs
+
+```r
+cfg2 <- llm_config("deepseek", "deepseek-flash", thinking = FALSE)
+design <- build_factorial_experiments(
+  list(cfg, cfg2), c("Name a city in Peru.", "Name a city in Chile."),
+  repetitions = 2)
+study <- call_llm_par(design, max_workers = 2)
+llm_failures(study)
+llm_usage(study)
+cat(report(study))
+call_llm_sweep(cfg2, "temperature", c(0, 0.5), "Describe Lima.")
+```
+
+`llm_par_resume(study)` retries failed rows. Successful truncated replies
+stay. `llm_usage()` accepts a `price_table` with `model`, `input` and
+`output` per million tokens and optional `cached`. Check `n_unknown_tokens`.
+For deferred work, use `job <- llm_batch_submit(cfg, llm_render_messages(rides, ask), state_path = "rides.rds")`,
+check `llm_batch_status(job)` and collect `llm_batch_fetch(job)` after completion.
+
+## Chat, streaming and tools
+```r
+chat <- chat_session(cfg, system = "Be brief.")
+chat$send("Explain random sampling.")
+call_llm_stream(cfg, "Describe a panel survey.")
+size <- llm_tool(function() nrow(rides), "size", "Count comments.")
+approve <- function(call, loop) {
+  if (!is.null(call) && readline("Share the count? [y/N] ") != "y")
+    return(list(action = "deny", message = "Permission denied."))
+  NULL
+}
+r <- call_llm_tools(cfg, "Count comments with size.", size, on_tool_call = approve)
+r$tool_history
+r$tool_loop$status
+```
+
+`tokens(r)` covers the last turn. `r$tool_loop` gives totals.
+Pass a paused `r$tool_loop$state` back whole as `state` with the same
+tools and configuration. Tools can run again during log reuse.
+The default 600-second timeout limits silence for streams and total
+request time otherwise. LLMR does not retry `llmr_api_timeout_error`.
+
+## Work locally
+```r
+llm_local_models()
+llm_local_install("gemma-3-270m")
+local <- llm_config("llamacpp", "gemma-3-270m")
+llm_local_status()
+llm_next_token(local, prompt = "The capital of Peru is", top_n = 5)
+llm_continue(local, messages = "Name a city.", prefill = "I chose", n = 2)
+llm_score(local, " Lima.", prompt = "The capital of Peru is")
+llm_choice_probs(local, c(" Lima", " Quito"), prompt = "The capital of Peru is")
+emb <- llm_config("llamacpp", "mxbai-embed-xsmall")
+get_batched_embeddings(rides$text, emb)
+llm_local_stop()
+```
+
+The console asks before a download. Use `accept_license = TRUE` only
+with the user's agreement. See `vignette("local-models")` for Hugging
+Face addresses and device selection.

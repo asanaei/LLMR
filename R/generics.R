@@ -1,22 +1,19 @@
-# generics.R ----------------------------------------------------------------
-# Two shared S3 generics for LLMR and its method packages (LLMRcontent,
-# LLMRpanel). LLMR implements report() for its experiment results; the method
-# packages register methods for their own result classes.
+# Diagnostics for replies, experiments and coded frames.
 
-#' Machine-readable diagnostics for an LLMR-family result object
+#' Machine-readable diagnostics for results from LLMR or related packages
 #'
-#' A shared generic across the LLMR method packages. It returns the small,
-#' machine-readable set of health numbers behind a result object (the part you
-#' would assert in a test or drop into a table), as distinct from [report()],
-#' which drafts methods-section prose.
+#' Inspect token counts on a reply or outcomes across a run.
 #'
-#' LLMR defines the generic and an erroring default only. The method packages
-#' (LLMRcontent, LLMRpanel) provide the implementations,
-#' each returning a tibble of the key numbers for its own result classes.
-#'
-#' @param x An LLMR experiment or an object returned by an LLMR method package.
+#' @param x A reply, an experiment, a frame with a run summary or an
+#'   object returned by an LLMR method package.
 #' @param ... Passed to methods.
-#' @return A method-defined object, by convention a tibble of diagnostic values.
+#' @return For a reply, returns a [llm_response_record()] row with `reused`.
+#'   For an experiment, returns [llm_usage()] with `n_reused` added. A coded
+#'   data frame gives one row per `output` with `n_calls`, `n_failed`,
+#'   `n_truncated`, `n_filtered`, `n_unmatched` and `n_reused`. For both
+#'   kinds of run, `n_reused` counts replies read from the log. `first_reused`
+#'   and `last_reused` give the earliest and latest original reply dates
+#'   in UTC, or `NA` if none are available.
 #' @seealso [report()]
 #' @examples
 #' # A method package defines a method for its own result class:
@@ -32,58 +29,63 @@ diagnostics <- function(x, ...) {
 
 #' @export
 diagnostics.default <- function(x, ...) {
+  runs <- attr(x, "llmr_run", exact = TRUE)
+  if (is.data.frame(x) && length(runs)) {
+    return(dplyr::bind_rows(lapply(names(runs), function(name) {
+      r <- runs[[name]]
+      tibble::tibble(output = name, n_calls = r$n_calls, n_failed = r$n_failed,
+        n_truncated = r$n_truncated, n_filtered = r$n_filtered, n_unmatched = r$n_unmatched,
+        n_reused = r$n_reused %||% NA_integer_, first_reused = r$first_reused %||% as.Date(NA),
+        last_reused = r$last_reused %||% as.Date(NA))
+    })))
+  }
   cls <- class(x)
   if (!length(cls)) cls <- typeof(x)
   .llmr_error(
     message = sprintf(
-      "No diagnostics() method for objects of class <%s>; this generic is implemented by the LLMR method packages (LLMRcontent, LLMRpanel).",
+      "No diagnostics() method for objects of class <%s>.",
       paste(cls, collapse = ", ")
     ),
     category = "param"
   )
 }
 
-#' Draft a methods-section report from an LLMR-family result object
-#'
-#' A shared generic across the LLMR method packages. It returns the
-#' methods-section prose and tables for a result object (what a paper's
-#' appendix would print), as distinct from [diagnostics()], which returns the
-#' machine-readable numbers.
-#'
-#' LLMR implements this generic for `llmr_experiment` objects returned by
-#' [call_llm_par()] and its wrappers. The method packages (LLMRcontent,
-#' LLMRpanel) provide methods for their own result classes.
-#'
-#' @param x An LLMR experiment or an object returned by an LLMR method package.
-#' @param ... Passed to methods (some methods require extra arguments, e.g.
-#'   some LLMRcontent report methods require the gold set and protocol).
-#' @param prefix For an `llmr_experiment`, the output-column prefix when the
-#'   object uses [llm_mutate()] diagnostic names. It is inferred when possible.
-#' @param task For an `llmr_experiment`, an optional clause describing the task,
-#'   such as `"to classify open-ended responses"`.
-#' @return A method-defined report object, by convention a character vector
-#'   with a print method. The `llmr_experiment` method returns a character
-#'   scalar containing a draft methods paragraph.
-#' @seealso [diagnostics()], [llm_usage()], [llm_log_enable()]
-#' @examples
-#' \dontrun{
-#' results <- call_llm_broadcast(cfg, c("First prompt", "Second prompt"))
-#' cat(report(results, task = "to classify short texts"))
-#' }
+#' @rdname diagnostics
 #' @export
-report <- function(x, ...) {
-  UseMethod("report")
+diagnostics.llmr_response <- function(x, ...) {
+  row <- llm_response_record(x, ended_at = x$ts)
+  row$reused <- isTRUE(x$reused)
+  row
 }
 
+#' @rdname diagnostics
 #' @export
-report.default <- function(x, ...) {
-  cls <- class(x)
-  if (!length(cls)) cls <- typeof(x)
-  .llmr_error(
-    message = sprintf(
-      "No report() method for objects of class <%s>; methods are available for LLMR experiments and result objects from the LLMR method packages.",
-      paste(cls, collapse = ", ")
-    ),
-    category = "param"
-  )
+diagnostics.llmr_experiment <- function(x, ...) {
+  col <- .llmr_diag_col(x, "response")
+  replies <- if (!is.na(col)) x[[col]]
+  dplyr::bind_cols(llm_usage(x, ...), .llmr_reuse_summary(replies))
+}
+
+.llmr_reuse_summary <- function(replies) {
+  read <- Filter(function(r) is.list(r) && isTRUE(r$reused), replies)
+  times <- vapply(read, function(r) as.numeric(r$ts %||% NA_real_), 0)
+  dates <- as.Date(as.POSIXct(times, origin = "1970-01-01", tz = "UTC"), tz = "UTC")
+  list(n_reused = if (is.null(replies)) NA_integer_ else length(read),
+       first_reused = if (length(dates)) min(dates) else as.Date(NA),
+       last_reused = if (length(dates)) max(dates) else as.Date(NA))
+}
+
+.llmr_count <- function(n, noun, plural = paste0(noun, "s")) {
+  if (is.na(n)) return(paste("an unknown number of", plural))
+  paste(format(n, big.mark = ",", decimal.mark = ".", trim = TRUE), if (n == 1L) noun else plural)
+}
+
+.llmr_reuse_text <- function(summary) {
+  n <- summary$n_reused
+  if (!isTRUE(n > 0)) return(NULL)
+  dates <- unique(c(summary$first_reused, summary$last_reused))
+  paste0("LLMR read ", .llmr_count(n, "reply", "replies"), " from the log",
+         if (!anyNA(dates)) paste0(", originally received ",
+           if (length(dates) == 1L) "on " else "from ", paste(dates, collapse = " to "), " (UTC)"),
+         ".")
 }

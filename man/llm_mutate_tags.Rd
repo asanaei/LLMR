@@ -23,75 +23,71 @@ llm_mutate_tags(
 )
 }
 \arguments{
-\item{.data}{A data.frame / tibble.}
+\item{.data}{A data frame or tibble.}
 
-\item{output}{Unquoted name that becomes \strong{the new column} (generative) \emph{or}
-\strong{the prefix} for embedding columns. In shorthand form, omit this argument
+\item{output}{The unquoted name of the reply column or the prefix for
+embedding columns. To use the shorthand, omit this argument
 and pass \code{newcol = "<glue prompt>"} or
 \code{newcol = c(system = "...", user = "...")} through \code{...}.}
 
-\item{prompt}{Optional glue template string for a single user turn; reference
-any columns in \code{.data} (e.g. \code{"{id}. {question}\\nContext: {context}"}).
-Ignored if \code{.messages} is supplied.}
+\item{prompt}{A glue template for a single user turn. You can refer to
+columns in \code{.data} (e.g. \code{"{id}. {question}\\nContext: {context}"}).
+LLMR uses \code{.messages} if you supply both.}
 
-\item{.messages}{Optional \strong{named} character vector of glue templates to build
-a multi-turn message, using roles in \code{c("system","user","assistant","file")}.
-Values are glue templates evaluated per-row; all can reference multiple columns.
-For multimodal, use role \code{"file"} with a column containing a path template.}
+\item{.messages}{A character vector of glue templates for the conversation.
+Use role names from \code{c("system","user","assistant","file")}. LLMR treats
+unnamed entries as user messages. It fills the templates from each row.
+Use the role \code{"file"} for a template that gives a local file path.}
 
-\item{.config}{An \link{llm_config} object (generative or embedding).}
+\item{.config}{An \link{llm_config} object for chat or embeddings.}
 
 \item{.system_prompt}{Optional system message sent with every request when
 \code{.messages} does not include a \code{system} entry.}
 
-\item{.before, .after}{Standard \link[dplyr:relocate]{dplyr::relocate} helpers controlling where the
-generated column(s) are placed.}
+\item{.before, .after}{Column positions for the results. Use names or
+selection helpers as in \link[dplyr:relocate]{dplyr::relocate}.}
 
 \item{.tags}{Character vector of tag names to request and parse.}
 
 \item{.fields}{\code{NULL} to extract all tags, a character vector of tags, a named
 vector such as \code{c(person_age = "age")}, or \code{FALSE} to keep only \code{tags_data}.}
 
-\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of rows packed into a
-single generative request. The default, \code{1}, sends one request per row (the
-historical behavior). When greater than \code{1}, rows are grouped and sent in
-one call wrapped in numbered \verb{<row_1>...</row_1>} tags (see \emph{Row batching}
-below); \code{Inf} sends all rows at once. Works in generative, tag, and
-structured modes; not applicable to embedding configurations.}
+\item{.rows_per_prompt}{Number of rows to group in one chat request.
+Use a whole number or \code{Inf}. Embeddings and file attachments require
+the default of \code{1}. Use \code{Inf} to group all rows in the first request.}
 
-\item{.rowpack_payload}{One of \code{c("user","system")}. Channel to which the
-\verb{<row_i>} data block is appended when batching. The default \code{"user"} keeps a
-static system prompt cacheable; the imperative instruction is always placed
-in the system message.}
+\item{.rowpack_payload}{Put numbered rows in the user message
+(the default) or the system message.}
 
-\item{.rowpack_recovery}{How to handle rows a batched call leaves unresolved.
-One of \code{"halve_recursive"} (default), \code{"halve_once"}, \code{"singletons"},
-\code{"retry_same"}, or \code{"none"}; see \code{\link[=llm_fn]{llm_fn()}} for the precise meaning of each.}
+\item{.rowpack_recovery}{How LLMR handles rows it could not resolve from a
+grouped request. See \code{\link[=llm_fn]{llm_fn()}} for the choices and the default.}
 
-\item{...}{Passed to the underlying calls: \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} in
-generative mode, \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} in embedding mode.}
+\item{...}{Arguments for \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} with chat models or
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} with embedding models.}
 }
 \value{
 \code{.data} with the output column, the diagnostic columns, \code{tags_ok},
 \code{tags_data}, and one column per requested tag or field.
 }
 \description{
-Soft structured variant of \code{\link[=llm_mutate]{llm_mutate()}}. It asks the model to return simple
-XML-like tags, then parses those tags into columns.
+This variant of \code{\link[=llm_mutate]{llm_mutate()}} asks the model to return simple XML-like tags
+and parses them into columns.
 }
 \details{
-Returns the mutated data frame plus:
+The returned data frame includes these columns.
 \describe{
 \item{\code{tags_ok}}{\code{TRUE} when all requested tags were found.}
 \item{\code{tags_data}}{A list-column of parsed tag lists.}
-\item{tag columns}{One column per requested tag or field. Scalar columns are
-coerced to numeric or logical when all non-missing values allow it.}
+\item{tag columns}{One column per requested tag or field. The function
+converts scalar columns to numeric or logical when all non-missing values
+allow it.}
 }
 }
 \section{Shorthand syntax}{
 
 \preformatted{
-df |> llm_mutate_tags(result = "{text}", .tags = c("age", "job"), .config = cfg)
+df |> llm_mutate_tags(result = "{text}", .tags = c("age", "job"),
+                      .config = cfg)
 }
 }
 

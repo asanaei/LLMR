@@ -1,24 +1,5 @@
-# usage.R ===================================================================
-# Post-run summaries over the diagnostic columns LLMR already emits. These are
-# pure readers: they never call an API and never invent dollar figures. Token
-# counts are reported as-is (sent / received / total / reasoning); cost in money
-# is deliberately NOT computed here because provider prices change and a baked-in
-# table would mislead. Multiply tokens by your own current per-token prices.
+# Summarize diagnostic columns and estimate costs from supplied prices.
 
-# Both result shapes are supported:
-#   * call_llm_par() / call_llm_broadcast() / llm_fn(.return="columns"): direct
-#     names (success, finish_reason, sent_tokens, ...).
-#   * llm_mutate(out, ...): prefixed names (out_ok, out_finish, out_sent, ...).
-
-#' Map logical fields to the actual diagnostic column names present
-#'
-#' Returns a named character vector keyed by canonical field
-#' (`ok`, `finish`, `sent`, ...) whose values are the column names to read, or
-#' `NA` where that column is absent. Detects the call_llm_par direct schema
-#' first; otherwise infers the `llm_mutate` prefix (or uses the supplied one).
-#'
-#' @keywords internal
-#' @noRd
 .llm_diag_map <- function(x, prefix = NULL) {
   nm <- names(x)
 
@@ -42,13 +23,7 @@
     batch_i   = "rowpack_row"
   )
 
-  # Collision-renamed call_llm_par() result: when the input frame already had a
-  # column named e.g. "success", call_llm_par() writes its OWN output to
-  # "success.1" (next free suffix), leaving the user's column as "success". The
-  # presence of BOTH "success.N" and "finish_reason.N" is the unambiguous signal
-  # that this renaming happened (call_llm_par creates those suffixes only on
-  # collision). When it has, the suffixed columns are ours, so map each
-  # diagnostic field to its highest-suffix variant where one exists.
+  # A pair of suffixed diagnostics distinguishes collisions from unrelated input columns.
   collided <- is.null(prefix) &&
     any(grepl("^success\\.[0-9]+$", nm)) &&
     any(grepl("^finish_reason\\.[0-9]+$", nm))
@@ -75,12 +50,7 @@
   }
 
   if (is.null(prefix)) {
-    # Infer from a unique "<prefix>_ok" column. A real llm_mutate() diagnostic
-    # block always carries a matching "<prefix>_finish" column too; the parser
-    # artifacts structured_ok / tags_ok (added by llm_mutate_structured() /
-    # llm_mutate_tags()) do not, so requiring the corroborating "_finish" keeps
-    # them from being mistaken for an output block (and still works if the user
-    # named their output column "tags" or "structured").
+    # Parser flags such as tags_ok have no matching finish column.
     ok_cols <- nm[grepl("_ok$", nm)]
     cand <- sub("_ok$", "", ok_cols)
     cand <- cand[paste0(cand, "_finish") %in% nm]
@@ -119,9 +89,6 @@
   pref
 }
 
-#' Read a mapped column, or a default-filled vector when absent
-#' @keywords internal
-#' @noRd
 .llm_get_col <- function(x, colname, default) {
   if (is.na(colname) || !colname %in% names(x)) {
     return(rep(default, nrow(x)))
@@ -131,49 +98,57 @@
 
 #' Summarize token usage and outcomes of an LLM run
 #'
-#' Reads the diagnostic columns produced by [call_llm_par()] (and
-#' [call_llm_broadcast()] / [llm_fn()] with `.return = "columns"`) or by
-#' [llm_mutate()], and returns a one-row tibble of counts and token totals. It
-#' reports **tokens, not money**: sent, received, total, and reasoning tokens
-#' are summed with `na.rm = TRUE` (correct under row batching, which attributes a
-#' batch's tokens to its first row and leaves the rest `NA`). To estimate cost,
-#' multiply these by your provider's current per-token prices yourself.
+#' Summarizes diagnostic columns from [call_llm_par()], from
+#' [call_llm_broadcast()] or [llm_fn()] with `.return = "columns"`, or from
+#' [llm_mutate()]. It returns a one-row tibble of counts and token totals,
+#' summing available counts and durations and omitting missing values. Check
+#' `n_unknown_tokens` before interpreting a zero, and supply `price_table` to
+#' estimate cost. `n_failed` includes skipped rows and requests rejected before
+#' sending; [report()] counts failures among attempted calls separately.
+#'
+#' A reply read from the log contributes the tokens and duration of the
+#' original call. Reading it incurs no additional provider charge.
 #'
 #' @param x A data frame from [call_llm_par()] or [llm_mutate()].
 #' @param prefix For an [llm_mutate()] result, the output column name whose
 #'   diagnostics to summarize (e.g. `"answer"`). Inferred automatically when a
 #'   single diagnostic block is present; required when several are.
-#' @param price_table Optional data frame you supply with your provider's
-#'   current prices, holding columns `model`, `input`, and `output` (US dollars
-#'   per **million** tokens), and optionally `cached` (price per million cached
-#'   prompt tokens). When given, a `cost_estimate` column is added: cached
-#'   tokens are billed at the `cached` rate (or the `input` rate if no `cached`
-#'   column), the remaining sent tokens at `input`, and everything beyond the
-#'   prompt (`total_tokens - sent_tokens` when both are known, which includes
-#'   Gemini's thinking tokens; otherwise the received tokens) at `output`. For
-#'   Anthropic rows, whose sent count already excludes cache reads, all sent
-#'   tokens are billed at `input`. The provider of a row is read from `x`'s
-#'   `provider` column, which [call_llm_par()] results carry, or else from an
-#'   optional `provider` column of `price_table`; results of [llm_mutate()],
-#'   [llm_fn()], and [llm_batch_fetch()] need the latter for Anthropic models,
-#'   and rows with cached tokens and no known provider draw a warning. Rates
-#'   must be numeric, finite, and
-#'   nonnegative, and each model may appear once; a missing `cached` rate is
-#'   allowed only for models whose rows have no cached tokens. Cache-write
-#'   charges are not included. LLMR ships no price list, because prices change
-#'   and a bundled table would go out of date without notice.
+#' @param price_table Optional data frame with your provider's current prices.
+#'   It must contain `model`, `input`, and `output` columns (in one currency per
+#'   **million** tokens) and may include `cached` (the price per million cached
+#'   prompt tokens). When supplied, it adds a `cost_estimate` column. Cached
+#'   tokens are billed at the `cached` rate, or the `input` rate if there is no
+#'   `cached` column. Remaining sent tokens are billed at `input`. Tokens beyond
+#'   the prompt are billed at `output`. LLMR uses the received count, or
+#'   `total_tokens - sent_tokens` if both counts are known and the difference
+#'   is larger. This can include Gemini's thinking tokens. For
+#'   Anthropic rows, the sent count excludes cache reads, so all sent tokens
+#'   are billed at `input`. The provider for each row comes from the `provider`
+#'   column of `x`, as in [call_llm_par()] results, or from an optional
+#'   `provider` column in `price_table`. Results from [llm_mutate()],
+#'   [llm_fn()], and [llm_batch_fetch()] need the latter for Anthropic models.
+#'   Supply a one-row price table when `x` has no `model` column. LLMR
+#'   warns about rows with cached tokens and no known provider. Rates must
+#'   be numeric, finite, and nonnegative, and each model may appear once. A
+#'   missing `cached` rate is allowed only for models whose rows have no cached
+#'   tokens. Cache-write charges are not included. LLMR supplies no price list.
 #'
 #' @return A one-row tibble: `n`, `n_ok`, `n_failed`, `ok_rate`, `n_truncated`
 #'   (finish `"length"`), `n_filtered` (finish `"filter"`), `sent_tokens`,
 #'   `rec_tokens`, `total_tokens`, `reasoning_tokens`, `cached_tokens`
 #'   (prompt tokens served from the provider's cache, when reported),
-#'   `n_unknown_tokens`
-#'   (rows whose sent, received, or total count was not reported, so the token
-#'   sums above understate the truth by those rows; failed calls count here
-#'   when their usage is missing, although providers usually do not bill
-#'   them, and skipped rows and batch follow-on rows do not), `duration_s`, (when a batch id
-#'   column is present) `rowpack_calls` and `rows_per_rowpack`, and (when
-#'   `price_table` is supplied) `cost_estimate` in the table's currency.
+#'   `n_unknown_tokens`, `duration_s`, `rowpack_calls` and `rows_per_rowpack`.
+#'   With `price_table`, it also gives `cost_estimate` in the table's currency.
+#'
+#'   `n_unknown_tokens` counts rows with a missing sent, received or total
+#'   token count, including failed calls. LLMR calculates the total from
+#'   sent and received counts if both are available. It excludes skipped
+#'   rows and rows numbered after the first within a grouped request because
+#'   those rows have no separate token counts. See [llm_fn()] for row packing.
+#'
+#'   `rowpack_calls` counts distinct request IDs in `rowpack_id` or
+#'   `<output>_rowpack`. `rows_per_rowpack` divides the number of result rows
+#'   by that count. Both are `NA` if the result has no such IDs.
 #'
 #' @seealso [llm_failures()], [llm_preview()], [llm_par_resume()].
 #'
@@ -211,12 +186,7 @@ llm_usage <- function(x, prefix = NULL, price_table = NULL) {
   uniq_batches <- if (has_batch) length(unique(stats::na.omit(batch))) else NA_integer_
   batch_i <- .llm_get_col(x, m[["batch_i"]], NA_integer_)
 
-  # A total is known when the provider reported one or both parts are known.
-  # A row's usage is unknown when any of sent, received, or total is missing,
-  # whether the call succeeded or failed, so the sums below (na.rm = TRUE)
-  # understate by those rows. Batch follow-on positions (NA by design, the
-  # usage sits on the batch's first row) and skipped rows (no call was made)
-  # are not unknown.
+  # Skipped rows and later rows of a pack have no independent token counts.
   batch_follow_on <- !is.na(batch_i) & batch_i > 1L
   skipped <- finish %in% "skipped"
   total <- ifelse(is.na(total) & !is.na(sent) & !is.na(rec), sent + rec, total)
@@ -246,11 +216,6 @@ llm_usage <- function(x, prefix = NULL, price_table = NULL) {
   out
 }
 
-# Internal: cost estimate from a user-supplied price table (per million tokens).
-# Cached prompt tokens are billed at the `cached` rate when supplied, otherwise
-# at the input rate (i.e., caching is ignored). Rows whose model has no price
-# are excluded with a warning. Rates are validated rather than dropped: a
-# missing or invalid rate would otherwise shrink the estimate silently.
 .llm_cost_estimate <- function(x, m, price_table) {
   if (!is.data.frame(price_table) ||
       !all(c("model", "input", "output") %in% names(price_table))) {
@@ -311,11 +276,7 @@ llm_usage <- function(x, prefix = NULL, price_table = NULL) {
   }
   p_cache <- ifelse(is.na(p_cache), 0, p_cache)  # only rows with no cached tokens remain NA
 
-  # Cached tokens are part of the prompt count for most providers, so the
-  # fresh prompt is sent minus cached. Anthropic reports `input_tokens` without
-  # cache reads, so there the whole prompt count is fresh. The provider comes
-  # from the rows (call_llm_par() results) or, for results that carry none
-  # (llm_mutate(), llm_fn(), llm_batch_fetch()), from the price table.
+  # Anthropic excludes cache reads from its input count. Other providers include them.
   provider <- if ("provider" %in% names(x)) tolower(as.character(x$provider)) else
     rep(NA_character_, nrow(x))
   if ("provider" %in% names(price_table)) {
@@ -325,17 +286,14 @@ llm_usage <- function(x, prefix = NULL, price_table = NULL) {
   unknown_rule <- priced & cached0 > 0 & is.na(provider)
   if (any(unknown_rule)) {
     warning(sprintf(paste0(
-      "%d row(s) with cached tokens have no provider, so their cost assumes the ",
+      "The provider is unknown for %s with cached tokens. The estimate assumes the ",
       "sent count includes the cached tokens, as most providers' counts do. ",
       "Anthropic's count excludes them; add a `provider` column to ",
       "`price_table` to price such rows by their provider's rule."),
-      sum(unknown_rule)), call. = FALSE)
+      .llmr_count(sum(unknown_rule), "row")), call. = FALSE)
   }
   fresh <- ifelse(provider %in% "anthropic", sent0, pmax(sent0 - cached0, 0))
-  # Billed output is everything beyond the prompt: total minus sent when both
-  # are known. That equals the received tokens for providers whose total is
-  # their sum, and includes Gemini's thinking tokens, which its received count
-  # (candidatesTokenCount) leaves out.
+  # Gemini includes reasoning in the total even when the visible output excludes it.
   out0 <- ifelse(!is.na(total) & !is.na(sent),
                  pmax(as.numeric(total) - as.numeric(sent), rec0), rec0)
 
@@ -345,24 +303,26 @@ llm_usage <- function(x, prefix = NULL, price_table = NULL) {
 
 #' List the rows of an LLM run that failed or were truncated
 #'
-#' Returns diagnostic rows for calls whose `success` value is not `TRUE`
-#' and, according to `include`, replies whose `finish_reason` is `"length"`
-#' or `"filter"`. Accepts results from [call_llm_par()] and [llm_mutate()].
+#' Returns diagnostic rows where `success` is not `TRUE`, or where
+#' `finish_reason` is `"length"` or `"filter"`. The `include` argument selects
+#' which rows to return. Accepts results from [call_llm_par()] and
+#' [llm_mutate()].
 #'
 #' Pass the original [call_llm_par()] result to [llm_par_resume()] to repeat
-#' rows whose `success` value is not `TRUE`. Successful truncated or
-#' filtered replies are retained. To repeat those requests, pass their
-#' `config` and `messages` columns to [call_llm_par()]. A token-limit
-#' truncation may require a larger `max_tokens` value in the configuration.
+#' rows whose `success` value is not `TRUE`. Successful truncated or filtered
+#' replies are retained. To repeat those requests, pass their `config` and
+#' `messages` columns to [call_llm_par()]. A token-limit truncation may require
+#' a larger `max_tokens` value in the configuration.
 #'
 #' @inheritParams llm_usage
-#' @param include One of `"failed"` (hard failures only), `"truncated"`
-#'   (length/filter only), or `"all"` (default; both).
+#' @param include Use `"failed"` for rows without a successful call,
+#'   including skipped rows. Use `"truncated"` for length limits and
+#'   filters. The default `"all"` includes both groups.
 #'
-#' @return A tibble (zero rows if nothing matched) with: `row` (index into `x`),
-#'   `success`, `finish_reason`, `status_code`, `error_code`, `bad_param`,
-#'   `error_message`, `response_id`. Columns absent from `x` are filled with
-#'   `NA`.
+#' @return A tibble with `row` (the row index in `x`), `success`,
+#'   `finish_reason`, `status_code`, `error_code`, `bad_param`,
+#'   `error_message`, and `response_id`. It has zero rows if nothing matched.
+#'   Columns missing from `x` contain `NA`.
 #'
 #' @seealso [llm_par_resume()] to re-run failed rows, [llm_usage()].
 #'
@@ -393,13 +353,12 @@ llm_failures <- function(x, prefix = NULL, include = c("all", "failed", "truncat
                 truncated = which(is_truncated),
                 all       = which(is_failed | is_truncated))
 
-  empty <- tibble::tibble(
-    row = integer(0), success = logical(0), finish_reason = character(0),
-    status_code = integer(0), error_code = character(0),
-    bad_param = character(0), error_message = character(0),
-    response_id = character(0)
-  )
-  if (!length(bad)) return(empty)
+  if (!length(bad)) {
+    columns <- .llmr_result_columns(0L)
+    fields <- c("success", "finish_reason", "status_code", "error_code", "bad_param",
+                "error_message", "response_id")
+    return(tibble::tibble(row = integer(), !!!columns[fields]))
+  }
 
   tibble::tibble(
     row           = bad,
@@ -413,76 +372,12 @@ llm_failures <- function(x, prefix = NULL, include = c("all", "failed", "truncat
   )
 }
 
-#' @rdname report
-#' @export
-report.llmr_experiment <- function(x, prefix = NULL, task = NULL, ...) {
-  u <- llm_usage(x, prefix = prefix)
-  if (u$n == 0L) {
-    return(paste(
-      "The experiment result contains no calls; no model, provider, inference",
-      "settings, or token usage were recorded."
-    ))
-  }
-
-  models <- if ("model" %in% names(x)) {
-    sort(unique(stats::na.omit(as.character(x$model))))
-  } else character(0)
-  providers <- if ("provider" %in% names(x)) {
-    sort(unique(stats::na.omit(as.character(x$provider))))
-  } else character(0)
-
-  model_part <- if (length(models)) {
-    paste0(if (length(models) > 1L) "the large language models " else "the large language model ",
-           paste(sQuote(models, q = FALSE), collapse = ", "))
-  } else {
-    "a large language model (model identifier not recorded in this result frame)"
-  }
-  provider_part <- if (length(providers)) {
-    paste0(" accessed through the ", paste(providers, collapse = ", "),
-           if (length(providers) > 1L) " APIs" else " API")
-  } else ""
-
-  task_part <- if (!is.null(task) && nzchar(task)) paste0(" ", task) else ""
-
-  settings <- character(0)
-  for (p in c("temperature", "top_p", "max_tokens", "seed")) {
-    if (p %in% names(x)) {
-      vals <- unique(stats::na.omit(x[[p]]))
-      if (length(vals) == 1L) settings <- c(settings, paste0(p, " = ", vals))
-      else if (length(vals) > 1L) settings <- c(settings, paste0(p, " varied (", paste(utils::head(vals, 4L), collapse = ", "),
-                                                                 if (length(vals) > 4L) ", ..." else "", ")"))
-    }
-  }
-  settings_part <- if (length(settings)) {
-    paste0(" Inference settings: ", paste(settings, collapse = "; "), ".")
-  } else {
-    " Inference settings beyond provider defaults were not recorded in this result frame."
-  }
-
-  fail_part <- if (u$n_failed > 0 || u$n_truncated > 0) {
-    paste0(" ", u$n_failed, " call(s) failed and ", u$n_truncated,
-           " response(s) were truncated; these are reported by llm_failures().")
-  } else {
-    " All calls completed without failures or truncation."
-  }
-
-  run_part <- paste0(
-    "The run comprised ", u$n, " call(s), of which ", u$n_ok,
-    " succeeded (", sprintf("%.1f%%", 100 * u$ok_rate), "). "
-  )
-
-  paste0(
-    "Text was processed with ", model_part, provider_part, task_part,
-    " via LLMR. ", run_part,
-    "Token usage as reported by the provider(s): ",
-    format(u$sent_tokens, big.mark = ","), " sent and ",
-    format(u$rec_tokens, big.mark = ","), " received",
-    if (!is.na(u$cached_tokens) && u$cached_tokens > 0)
-      paste0(" (of the sent tokens, ", format(u$cached_tokens, big.mark = ","),
-             " were served from the provider's prompt cache)") else "",
-    ".", settings_part, fail_part,
-    " Proprietary models can change behind a fixed name; the response-level ",
-    "model identifiers and request ids needed for exact attribution are ",
-    "retained when logging is enabled via llm_log_enable()."
-  )
+# Keep local rejections distinct from errors returned by a provider.
+.llmr_attempted <- function(x) {
+  code <- .llmr_diag_col(x, "error_code")
+  finish <- .llmr_diag_col(x, "finish_reason")
+  sent <- rep(TRUE, nrow(x))
+  if (!is.na(finish)) sent <- !x[[finish]] %in% "skipped"
+  if (!is.na(code)) sent <- sent & !x[[code]] %in% "llmr_not_sent"
+  sent
 }

@@ -23,59 +23,75 @@ llm_local_stop(model = NULL)
 llm_local_status(dir = llm_local_dir())
 }
 \arguments{
-\item{model}{Name of an installed model; see \code{\link[=llm_local_models]{llm_local_models()}}.}
+\item{model}{A model name or Hugging Face address. See \code{\link[=llm_local_install]{llm_local_install()}}.
+Use \code{NULL} in \code{llm_local_stop()} to stop all servers in this session.}
 
-\item{ctx}{Context length in tokens; by default the model's registry
-value (4096 for most chat models, 8192 for embedding models).}
+\item{ctx}{Number of tokens to hold in memory. Chat requests share this
+space across slots. Each embedding slot gets the full amount. Longer
+contexts use more memory. Most chat models start with 4096 tokens.
+For chat, \code{ctx = 0} uses the model's own context length.}
 
-\item{device}{\code{"auto"} (the GPU when the installed build has one, otherwise
-the CPU), \code{"cpu"}, or \code{"gpu"}.}
+\item{device}{\code{"auto"} uses the installation trial for this model and
+server build. LLMR chooses once at installation. It prefers the GPU
+when the answers agree unless the processor is at least 20 percent
+faster. Use \code{device = "cpu"} or \code{device = "gpu"} to override the choice.
+Without a matching trial, LLMR tries the first graphics device and falls
+back to the processor with a warning if startup fails. \code{"cpu"} and
+\code{"gpu"} require the selected device. Vulkan supports Intel, AMD and
+NVIDIA cards with a compatible driver on Windows and Linux. NVIDIA cards
+need no separate CUDA installation.}
 
-\item{threads}{Number of CPU threads; by default the \code{llmr.local_threads}
-option, or else llama.cpp's own choice.}
+\item{threads}{Number of processor threads. The default uses the
+\code{llmr.local_threads} option if set. Otherwise llama.cpp generally uses
+one thread per physical core. It prefers performance cores on Apple
+silicon and some hybrid processors. Try \code{threads = 2} to keep a
+laptop responsive.}
 
-\item{parallel}{Number of requests served at once. Chat models use 1 so
-that requests are handled in order; embedding models default to 4.}
+\item{parallel}{Number of slots for simultaneous requests. Chat defaults
+to one slot and embeddings to four. More slots need more working
+memory. Doubling the embedding slots doubles the total context space.
+For chat, \code{parallel = -1} lets the server choose the number of slots.}
 
 \item{timeout}{Seconds to wait for the server to load the model.}
 
-\item{server}{Path to a \code{llama-server} program to use instead of the
-installed one, for systems the official builds do not support.}
+\item{server}{Path to another \code{llama-server} program, such as a CUDA,
+ROCm or SYCL build, or one you compiled yourself.}
 
-\item{args}{Further command-line arguments for \code{llama-server}.}
+\item{args}{Extra command-line arguments for \code{llama-server}. For a file
+without a pooling type, see the model card before choosing how to
+combine tokens into one vector, for example \code{args = c("--pooling", "mean")}.}
 
-\item{dir}{The local model directory; see \code{\link[=llm_local_dir]{llm_local_dir()}}.}
+\item{dir}{Directory for local files. See \code{\link[=llm_local_dir]{llm_local_dir()}}.}
 }
 \value{
-\code{llm_local_start()} returns the server's address, invisibly.
-\code{llm_local_stop()} returns the names of the stopped servers, invisibly.
-\code{llm_local_status()} returns an \code{llmr_local_status} list with the
-installed server build, the installed models, and the running servers.
+\code{llm_local_start()} returns the server address invisibly.
+\code{llm_local_stop()} returns the names of stopped servers invisibly.
+\code{llm_local_status()} returns an \code{llmr_local_status} list. \code{dir} gives
+the folder, \code{runtime} the installed build and \code{models} the installed
+model names. \code{devices} lists graphics devices by ID. An empty vector
+means none were found. \code{defaults} gives the automatic choice for
+each model. An unfinished or failed trial can leave it unknown.
+
+The \code{servers} tibble has columns \code{model}, \code{url}, \code{alive}, \code{device},
+\code{ctx} (tokens per slot), \code{pid} (process ID), \code{device_name}, \code{threads},
+\code{slots} and \code{build}. \code{NA} means the information is unavailable.
+For \code{runtime} it means the server program is missing.
 }
 \description{
-Each installed local model runs in its own llama.cpp server process on this
-computer. A server starts by itself on the first call that needs it, so
-\code{llm_local_start()} is needed only to choose settings other than the
-defaults, such as the context length, the number of CPU threads, or CPU
-instead of GPU. A server listens only on \verb{127.0.0.1}, accepts only requests
-that carry a key generated when it starts (only its \verb{/health} status is
-open), and stops when R exits.
+LLMR starts a server for each model on first use and stops it when R
+exits. Each server listens on \verb{127.0.0.1} and uses a key for this session.
+Call \code{llm_local_start()} to choose settings. Repeating the same settings
+keeps the server running; changing them restarts it.
 }
 \details{
-Results depend on where the model runs. On the same model,
-log-probabilities computed on the GPU and on the CPU differ in the first
-decimal place (by up to about 0.2 in tests with Qwen3 0.6B), and on the CPU
-they also depend on settings such as flash attention, which LLMR turns off.
-Repeated requests on the same device and build give identical values. LLMR
-records the device with every result of the token-level functions; numbers
-meant to be compared should come from the same device and, for the CPU,
-the same type of machine.
+A model's probabilities can vary by device and build. Use the same
+settings and hardware for results you want to compare.
 }
 \examples{
 llm_local_status()
-if (llm_local_ready("smollm2-135m")) {
-  llm_local_start("smollm2-135m", threads = 2)
-  llm_local_stop("smollm2-135m")
+if (llm_local_ready("smollm2-360m")) {
+  llm_local_start("smollm2-360m", threads = 2)
+  llm_local_stop("smollm2-360m")
 }
 }
 \seealso{

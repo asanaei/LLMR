@@ -24,8 +24,8 @@ llm_local_model(
 
 \item{file}{Name of the \code{.gguf} file within the repository.}
 
-\item{name}{Name to refer to the model by in \code{\link[=llm_config]{llm_config()}}; by default
-the file name without its extension, in lower case.}
+\item{name}{Name to use in \code{\link[=llm_config]{llm_config()}}. By default, LLMR builds a short
+name from the file name. A supplied name can have up to 96 characters.}
 
 \item{kind}{\code{"chat"} for a generative model or \code{"embedding"}.}
 
@@ -51,12 +51,10 @@ task names to the prefix the model expects (see the model's card).}
 An \code{llmr_local_model} specification.
 }
 \description{
-Builds the specification that lets \code{\link[=llm_local_install]{llm_local_install()}} download any GGUF
-model file from a Hugging Face repository, in addition to the models it
-knows by name (\code{\link[=llm_local_models]{llm_local_models()}}). The file is pinned to a commit and
-verified by its sha256; when \code{revision} or \code{sha256} is not supplied, both
-are read from the Hugging Face API at install time and then recorded, so
-later sessions use exactly the same file.
+The function describes a single, publicly available GGUF model file for
+\code{\link[=llm_local_install]{llm_local_install()}}. It also works with files outside \code{\link[=llm_local_models]{llm_local_models()}}.
+The installer records the exact commit and checks the file against its
+SHA-256 checksum. It asks Hugging Face for missing file information.
 }
 \examples{
 spec <- llm_local_model("Qwen/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q8_0.gguf")

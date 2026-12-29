@@ -2,44 +2,32 @@
 % Please edit documentation in R/LLM_parallel_utils.R
 \name{call_llm_compare}
 \alias{call_llm_compare}
-\title{Parallel API calls: Multiple Configs, Fixed Message}
+\title{Compare configurations on one message}
 \usage{
 call_llm_compare(configs_list, messages, ...)
 }
 \arguments{
 \item{configs_list}{A list of llm_config objects to compare.}
 
-\item{messages}{A character vector or a list of message objects (same for all configs).}
+\item{messages}{A character vector or a list of message objects
+(same for all configs).}
 
-\item{...}{Additional arguments passed to \code{call_llm_par} (e.g., tries, verbose, progress).}
+\item{...}{Additional arguments passed to \code{call_llm_par}
+(e.g., tries, verbose, progress).}
 }
 \value{
-An \code{llmr_experiment} tibble with columns: config_index (metadata), the \code{config}
-list-column (so \code{\link[=llm_par_resume]{llm_par_resume()}} can re-run failures), provider, model,
-all varying model parameters, response_text, raw_response_json, success,
-error_message, and the other diagnostics documented in \code{\link[=call_llm_par]{call_llm_par()}}.
+An \code{llmr_experiment} tibble with config_index metadata, provider,
+model, all varying model parameters, response_text, raw_response_json,
+success, error_message, and the other diagnostics in \code{\link[=call_llm_par]{call_llm_par()}}.
+Its \code{config} list-column allows \code{\link[=llm_par_resume]{llm_par_resume()}} to re-run failures.
 }
 \description{
-Compares different configurations (models, providers, settings) using the same message.
-Perfect for benchmarking across different models or providers.
-Use \code{\link[=setup_llm_parallel]{setup_llm_parallel()}} when you want explicit control over workers.
+\code{\link[=call_llm_compare]{call_llm_compare()}} sends the same message with each configuration.
 }
-\section{Parallel Workflow}{
-
-Recommended workflow:
-\enumerate{
-\item Call \code{setup_llm_parallel()} once at the start of your script.
-\item Run one or more parallel experiments (e.g., \code{call_llm_broadcast()}).
-\item Call \code{reset_llm_parallel()} at the end to restore sequential processing.
-If the active future plan is sequential, \code{\link[=call_llm_par]{call_llm_par()}} temporarily switches
-to \code{multisession} for the duration of the call.
-}
-}
-
 \examples{
 \dontrun{
   # Compare different models
-  config1 <- llm_config(provider = "openai", model = "gpt-5-nano")
+  config1 <- llm_config(provider = "openai", model = "gpt-6-luna")
   config2 <- llm_config(provider = "groq", model = "openai/gpt-oss-20b")
 
   configs_list <- list(config1, config2)

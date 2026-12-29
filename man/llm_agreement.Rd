@@ -10,7 +10,8 @@ llm_agreement(
   prefix = NULL,
   normalize = TRUE,
   metric = c("nominal", "ordinal", "interval"),
-  levels = NULL
+  levels = NULL,
+  reference = NULL
 )
 }
 \arguments{
@@ -26,18 +27,20 @@ are used.}
 whitespace and lowercasing, so "Positive" and " positive" agree. Set to
 \code{FALSE} for exact string comparison.}
 
-\item{metric}{Difference function for Krippendorff's alpha: \code{"nominal"}
-(default, categories either match or do not), \code{"ordinal"} (ordered
-categories), or \code{"interval"} (numeric distance). For \code{"ordinal"} and
-\code{"interval"}, labels must parse as numbers, be ordered factors, or have an
-explicit order supplied through \code{levels}. Explicit categorical levels are
-treated as equally spaced for the interval metric. The default reproduces
-the previous nominal-only behavior exactly.}
+\item{metric}{Distance for Krippendorff's alpha. Use \code{"nominal"} for
+categories, \code{"ordinal"} for ranks or \code{"interval"} for numeric distances.}
 
-\item{levels}{Optional character vector giving the category order for
-\code{metric = "ordinal"} or \code{"interval"}. When omitted, a common ordered-factor
-level set is used if present; otherwise every observed label must parse as
-numeric.}
+\item{levels}{Category order for ordinal or interval data. By default
+LLMR uses shared ordered-factor levels or numeric values. Explicit
+categories have equal spacing for interval data. With \code{reference},
+this argument also defines the allowed labels for any metric.}
+
+\item{reference}{Name of a separate column of human labels. This allows
+a single model column. LLMR excludes missing reference values and
+compares codes using label-match-v1 from \code{\link[=llm_mutate]{llm_mutate()}}. It stops
+and lists unknown reference values. Supply \code{levels} if the allowed
+set extends beyond the factor levels, recorded labels or observed
+model codes.}
 }
 \value{
 An object of class \code{llmr_agreement}: a list with
@@ -49,21 +52,41 @@ replicates), \code{n_distinct}, \code{unanimous}, \code{tie}, \code{n_missing}.}
 \code{mean_pairwise_agreement}, \code{krippendorff_alpha}, \code{n_unanimous},
 \code{n_ties}.}
 }
-Printing shows the summary.
+With \code{reference}, the result also includes the following tables.
+\describe{
+\item{\code{reference}}{One row per column and, for at least three
+columns, one for the majority of the matched labels. Unmatched
+replies do not vote. Ties are unresolved. \code{column} identifies
+the comparison. \code{n_missing_reference} counts excluded rows.
+\code{n_compared} counts all other rows, split into \code{n_resolved} and
+\code{n_unresolved}. \code{accuracy} divides \code{n_correct} by \code{n_compared}.
+Its exact 95 percent binomial interval runs from \code{conf_low} to
+\code{conf_high}. \code{accuracy_resolved} divides by \code{n_resolved}, with
+limits \code{conf_low_resolved} and \code{conf_high_resolved}.
+\code{krippendorff_alpha} uses resolved pairs.}
+\item{\code{by_label}}{Each \code{column} and \code{label} has a \code{true_positive}
+count. \code{precision} divides it by \code{n_predicted} and \code{recall} by
+\code{n_reference}, including unresolved replies. \code{f1} requires both
+rates to be defined.}
+\item{\code{confusion}}{One table per comparison. Rows give reference
+labels and columns give predictions, including \code{NA} for unresolved
+replies. Undefined measures are \code{NA}.}
+}
 }
 \description{
-Computes per-row majority labels and overall reliability for replicate
-columns produced by \code{\link[=llm_replicate]{llm_replicate()}} (or any set of columns holding
-repeated codings of the same units, including codings by different models
-or by humans). Reliability is reported as average pairwise percent
-agreement and Krippendorff's alpha for nominal data, the statistic
-reviewers most often ask for; alpha handles missing values (failed calls)
-gracefully.
+Compare repeated codes for the same units. The summary gives mean
+pairwise agreement and Krippendorff's alpha among the selected columns.
+A separate comparison scores each column against human labels.
+}
+\examples{
+d <- data.frame(a = c("yes", "no", NA), human = c("Yes", "Yes", "No"))
+scores <- llm_agreement(d, cols = "a", reference = "human")
+scores$reference
+scores$confusion$a
 }
 \references{
 Krippendorff, K. (2019). Content Analysis: An Introduction to
-Its Methodology (4th ed.), chapter 12. The alpha implemented here is the
-nominal-data form with missing values allowed.
+Its Methodology (4th ed.), chapter 12.
 }
 \seealso{
 \code{\link[=llm_replicate]{llm_replicate()}}

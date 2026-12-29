@@ -15,10 +15,8 @@ reset(x, ...)
 \code{x}, invisibly, with its state restored.
 }
 \description{
-A shared generic across the LLMR method packages, for objects that carry
-consumable state. LLMR defines the generic and an erroring default only; a
-method package (for example, an archive replayer) registers the concrete
-method that restores its state.
+Packages can define methods that restore an object's state.
+The default method raises an error.
 }
 \examples{
 # A method restores the object's state, here a replay queue's position:

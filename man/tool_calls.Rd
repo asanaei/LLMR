@@ -10,18 +10,15 @@ tool_calls(x)
 \item{x}{An \link{llmr_response} object.}
 }
 \value{
-A list with one element per requested call:
-\code{list(id =, name =, arguments =, arguments_raw =, arguments_ok =)}.
-\code{arguments} is a named list. \code{arguments_raw} is the argument text as the
-model sent it (\code{NA} when the provider delivers parsed arguments).
-\code{arguments_ok} is \code{FALSE} when that text is not a JSON object, for example
-when the reply was cut off mid-call; \code{arguments} is then empty and the call
-should not be run. \code{list()} when the response contains no tool calls.
+A list of calls. Each has an \code{id}, a \code{name} and a list of
+\code{arguments}. \code{arguments_raw} holds the original JSON text, or \code{NA} for
+parsed arguments. \code{arguments_ok} is false for invalid arguments and
+numbers that lose precision. In the latter case, \code{precision_loss} is
+true and \code{arguments_raw} includes the original numeric literal.
+The function returns an empty list when the model requested no tools.
 }
 \description{
-When a model decides to call tools, \code{finish_reason(x)} is \code{"tool"} and this
-helper returns what it asked for. \code{\link[=call_llm_tools]{call_llm_tools()}} uses it internally; it
-is exported so custom loops can be built on it.
+Extract tool calls from a response
 }
 \seealso{
 \code{\link[=call_llm_tools]{call_llm_tools()}}, \code{\link[=llm_tool]{llm_tool()}}

@@ -7,279 +7,115 @@ vignette: >
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
-)
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
 ```
 
-Many studies apply one measurement instruction to each value in a vector or
-each row in a data frame. `llm_fn()` and `llm_mutate()` express that operation,
-while their structured variants return named fields for subsequent analysis.
+## From texts to columns
 
-This vignette compares unstructured and structured pipelines with one DeepSeek
-model and two Groq-hosted models. Live examples require `DEEPSEEK_API_KEY`,
-`GROQ_API_KEY`, and `LLMR_RUN_VIGNETTES=true` in the R environment.
+`llm_fn()` returns a vector of replies by default. Ask for columns
+to keep the token counts and the reason each reply ended.
 
-```{r}
+```{r data}
 library(LLMR)
-library(dplyr)
-
-cfg_ds    <- llm_config("deepseek", "deepseek-chat")
-cfg_groq1 <- llm_config("groq",     "llama-3.1-8b-instant")
-cfg_groq  <- llm_config("groq",     "openai/gpt-oss-20b")
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
+cities <- data.frame(city = c("Cairo", "Lima", "Seoul"))
 ```
 
-## llm_fn: unstructured (DeepSeek)
-```{r}
-words <- c("excellent", "awful", "fine")
-out <- llm_fn(
-  words,
-  prompt  = "Classify '{x}' as Positive, Negative, or Neutral.",
-  .config = cfg_ds,
-  .return = "columns"
-)
-out
+```{r vector, eval = live}
+out <- llm_fn(cities$city, "Which country is {x} in?", cfg, .return = "columns")
+out[c("response_text", "finish_reason", "sent_tokens")]
 ```
 
-## llm_fn: unstructured (Groq)
-```{r}
-out_groq <- llm_fn(
-  words,
-  prompt  = "Classify '{x}' as Positive, Negative, or Neutral.",
-  .config = cfg_groq1,
-  .return = "columns"
-)
-out_groq
+`llm_mutate()` keeps the input columns. Name the output and use the
+column name inside braces. A named vector lets you separate the
+system message from the question.
+
+```{r mutate, eval = live}
+coded <- llm_mutate(cities, country = c(system = "Give only the country name.",
+                                        user = "Where is {city}?"),
+                    .config = cfg)
+llm_usage(coded)
+llm_failures(coded)
 ```
 
-## llm_fn_structured: schema-first (DeepSeek)
-```{r}
-schema <- list(
-  type = "object",
-  properties = list(
-    label = list(type = "string", description = "Sentiment label"),
-    score = list(type = "number", description = "Confidence 0..1")
-  ),
-  required = list("label", "score"),
-  additionalProperties = FALSE
-)
+By default a missing value becomes an empty string. Use
+`.na_action = "error"` to stop before sending. For plain text,
+`.na_action = "skip"` keeps the row with a missing answer and
+`country_finish = "skipped"`. `llm_failures()` includes skipped rows.
+For a fixed list of choices, see `.labels` in [the quickstart](quickstart.html).
 
-out_s <- llm_fn_structured(
-  x = words,
-  prompt  = "Classify '{x}' as Positive, Negative, or Neutral with confidence.",
-  .config = cfg_ds,
-  .schema = schema,
-  .fields = c("label", "score")
-)
-out_s
+## Ask for fields by name
+
+Use `.tags` for short fields. LLMR asks for each field inside matching
+tags. The preview shows the added wording.
+
+```{r tags}
+ask <- "Give the country and continent of {city}."
+fields <- c("country", "continent")
+llm_preview(cities, ask, .tags = fields, rows = 1)$rendered_preview
 ```
 
-## llm_mutate: unstructured (Groq)
-```{r}
-df <- tibble::tibble(
-  id   = 1:3,
-  text = c("Cats are great pets", "The weather is bad", "I like tea")
-)
-
-df_u <- df |>
-  llm_mutate(
-    answer  = "Give a short category for: {text}",
-    .config = cfg_groq,
-    .return = "columns"
-  )
-
-df_u
+```{r tagged, eval = live}
+geo <- llm_mutate(cities, answer, ask, .config = cfg, .tags = fields)
+geo[c("city", "tags_ok", "country", "continent")]
 ```
 
-## llm_mutate: shorthand syntax
+`tags_ok` means all requested tags were present. Check the values too.
+You can read replies from an existing column, even if a tag is missing.
 
-The shorthand lets you combine output column and prompt in one argument:
-
-```{r}
-df |>
-  llm_mutate(
-    category = "Give a short category for: {text}",
-    .config = cfg_groq
-  )
-# Equivalent to: llm_mutate(category, prompt = "Give...", .config = cfg_groq)
+```{r parse}
+replies <- data.frame(response_text = c(
+  "<country>Egypt</country><continent>Africa</continent>",
+  "<country>Peru</country>"
+))
+llm_parse_tags_col(replies, tags = fields)
 ```
 
-Or with multi-turn messages:
+Use `.structured = TRUE` and `.schema` for typed JSON fields.
+[Structured output](about-schema.html) covers validation and repeated
+measurements. `llm_fn_structured()` and `llm_fn_tags()` accept vectors
+and return columns by default. `llm_fn(..., .tags = fields)`
+defaults to text and gives `NA` when a tag is missing.
 
-```{r}
-df |>
-  llm_mutate(
-    classified = c(
-      system = "You are a text classifier. One word only.",
-      user = "Category for: {text}"
-    ),
-    .config = cfg_ds
-  )
+## Pack rows into one call
+
+`.rows_per_prompt` defaults to one. A larger value groups consecutive
+rows. `Inf` puts all rows in the first request. To see the full request
+for the first group, increase `max_chars`.
+
+```{r preview}
+p <- llm_preview(cities, ask, .tags = fields, .rows_per_prompt = 2,
+                 max_chars = 2000)
+cat(p$rendered_preview[1])
 ```
 
-## llm_mutate with .structured flag
-
-Enable structured output directly in `llm_mutate()` using `.structured = TRUE`:
-
-```{r}
-schema <- list(
-  type = "object",
-  properties = list(
-    category = list(type = "string"),
-    confidence = list(type = "number")
-  ),
-  required = list("category", "confidence")
-)
-
-# Using .structured = TRUE (equivalent to calling llm_mutate_structured)
-df |>
-  llm_mutate(
-    structured_result = "{text}",
-    .config = cfg_ds,
-    .structured = TRUE,
-    .schema = schema
-  )
+```{r pack, eval = live}
+geo <- llm_mutate(cities, answer, ask, .config = cfg, .tags = fields,
+                  .rows_per_prompt = 2)
+names(geo)
+llm_usage(geo)
 ```
 
-This is equivalent to calling `llm_mutate_structured()` and supports all the same shorthand syntax.
+LLMR puts field tags inside numbered row tags. It matches answers by
+number, so a change in order alone needs no retry. A group of one uses
+the ordinary reply format. For missing answers, the default
+`.rowpack_recovery = "halve_recursive"` retries unresolved rows in
+smaller groups, down to single rows. Set it to `"none"` to leave
+unresolved answers missing.
 
-## Soft structured output with tags
+When a shared call resolves rows, `answer_rowpack` identifies the call,
+`answer_rpn` gives the number of rows in that call and `answer_rpi` gives
+the position. The corresponding `llm_fn()` columns are `rowpack_id`,
+`rows_per_prompt` and `rowpack_row`. Token counts and duration appear
+once per call that supplies a final row. Totals can miss calls that
+resolved nothing before a retry.
 
-When a strict JSON schema is unnecessary, request simple XML-like tags and let
-LLMR parse them into columns. In the ordinary one-row-per-call mode below, tags
-should be flat (not nested); the row-batching mode further down deliberately
-introduces one level of nesting and is documented there.
+The preview skips request hooks. Use one shared system message and keep files and assistant turns in
+single-row calls. Packed JSON needs a single `prompt` template.
+LLMR warns and asks for an array named `results` with a `row` number
+on each entry. Describe the fields in the message. LLMR checks each
+entry against your schema locally.
 
-```{r}
-cities <- tibble::tibble(city = c("Cairo", "Lima", "Seoul"))
-
-cities |>
-  llm_mutate(
-    geo = "Where is {city}? Give country and continent in their own tags.",
-    .config = cfg_groq1,
-    .system_prompt = paste(
-      "Use XML tags to specify different parts of the answer, but do not nest tags.",
-      "Return <country>...</country> and <continent>...</continent>."
-    ),
-    .tags = c("country", "continent")
-  )
-```
-
-The result includes `tags_ok`, `tags_data`, and one column per requested tag.
-Use `llm_parse_tags_col()` to parse an existing response column.
-
-## Row batching: many rows per call
-
-By default LLMR sends one request per row. With `.rows_per_prompt > 1`, several rows
-are packed into a single request: each row's prompt is wrapped in a numbered tag
-(`<row_1>...</row_1>`, `<row_2>...</row_2>`, ...), the block is appended to the
-message, and the model is asked to answer each item inside a matching numbered
-tag. LLMR splits the reply back into the original rows. `.rows_per_prompt = Inf` sends
-the whole frame in one call.
-
-```{r}
-cities |>
-  llm_mutate(
-    geo = "Where is {city}? Give country and continent in their own tags.",
-    .config = cfg_groq1,
-    .tags = c("country", "continent"),
-    .rows_per_prompt = 3
-  )
-```
-
-A few points worth keeping in mind:
-
-- **Two notions of "batch".** This generative row batching is unrelated to
-  `get_batched_embeddings()`, which splits many texts across several *embedding*
-  calls. The `.rows_per_prompt` argument applies only to generative calls.
-- **One level of nesting in tag mode.** Inside each `<row_i>` block the model
-  emits the requested field tags, so batched tag output is intentionally nested
-  one level. This is the opposite of the flat-tag guidance for single-row calls;
-  LLMR adjusts the instruction automatically.
-- **Structured output.** `.structured = TRUE` together with `.rows_per_prompt > 1`
-  asks for a single JSON object `{"results":[{"row":i, ...}]}` and maps each
-  element back by its integer `row`. It emits a one-time warning, because it
-  relies on the model following the protocol and replaces strict provider-side
-  schema validation with local parsing.
-- **Fault tolerance.** Rows that the model drops, reorders, duplicates, or
-  truncates are detected and re-issued according to `.rowpack_recovery` (by default
-  the unresolved rows are retried at half the batch size, recursively, down to
-  single rows). Unrecoverable rows are returned as `NA` with a diagnostic finish
-  reason.
-- **Cost.** Batching reduces the number of requests and the repeated system-prompt
-  overhead, but it only pays off when the model reliably follows the wrapping
-  protocol. Prefer capable models at `temperature = 0`, and modest batch sizes.
-- **Diagnostics.** When batching actually groups rows, `llm_mutate()` adds
-  `<col>_batch`, `<col>_bn`, and `<col>_bi` columns identifying the batch, its
-  size, and the row's position within it. Token counts and wall-clock duration
-  are attributed once per batch (on its first resolved row) so that summing
-  those columns is correct. One caveat: when a batch reply is entirely unusable
-  and its rows succeed only through recovery calls, the failed call's spend has
-  no successful row to land on, so sums can slightly undercount in
-  heavy-recovery runs.
-
-## Preview before you spend, summarize after
-
-`llm_preview()` renders exactly what `llm_fn()` / `llm_mutate()` would send,
-without any API call and without reading or encoding files. It flags problems
-up front: missing files, a `"file"` role combined with `.rows_per_prompt > 1`, an
-embedding config with row batching, and so on. The batch plan columns show how
-rows would be grouped into calls.
-
-```{r}
-df <- data.frame(text = c("good", "bad", "fine"), stringsAsFactors = FALSE)
-LLMR::llm_preview(df, prompt = "Sentiment of: {text}", .rows_per_prompt = 2)
-```
-
-After a run, `llm_usage()` summarizes outcomes and token totals, and
-`llm_failures()` lists the rows that failed or were truncated. Both read the
-diagnostic columns that `llm_mutate()` and `call_llm_par()` already produce.
-`llm_usage()` reports tokens, not dollars: multiply by your provider's current
-per-token prices yourself.
-
-```{r eval=FALSE}
-out <- df |>
-  llm_mutate(sentiment = "One-word sentiment for: {text}", .config = cfg_groq)
-
-llm_usage(out)       # counts + sent/received/total/reasoning tokens
-llm_failures(out)    # which rows failed or were truncated, and why
-```
-
-For a `call_llm_par()` result you can re-run only the failures with
-`llm_par_resume()`.
-
-## llm_mutate_structured: structured with shorthand (Groq)
-```{r}
-schema2 <- list(
-  type = "object",
-  properties = list(
-    category  = list(type = "string"),
-    rationale = list(type = "string")
-  ),
-  required = list("category", "rationale"),
-  additionalProperties = FALSE
-)
-
-# Traditional call
-df_s <- df |>
-  llm_mutate_structured(
-    annot,
-    prompt  = "Extract category and a one-sentence rationale for: {text}",
-    .config = cfg_groq,
-    .schema = schema2
-    # Because a schema is present, fields auto-hoist; you can also pass:
-    # .fields = c("category", "rationale")
-  )
-
-df_s
-
-# Or use shorthand
-df |>
-  llm_mutate_structured(
-    annot = "Extract category and rationale for: {text}",
-    .config = cfg_groq,
-    .schema = schema2
-  )
-```
+For embeddings, set `batch_size` in `get_batched_embeddings()`.
+To leave a job with the provider for later, use `llm_batch_submit()`.

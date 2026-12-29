@@ -1,94 +1,76 @@
 ---
-title: "Small experiment with LLMR"
+title: "Compare two ways to ask a question"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Small experiment with LLMR}
+  %\VignetteIndexEntry{Compare two ways to ask a question}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true") )
-```  
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
+```
 
-## Overview
+A city wants to know whether the wording of a question changes the
+topic a model assigns to a comment. Cross two wordings with two
+models and repeat each combination twice.
 
-Comparative studies ask whether responses change across models, conditions, and
-repeated draws. This example covers three model configurations and two task
-conditions, runs the factorial design in parallel, and compares unstructured
-with schema-structured results.
-
-For broader designs, `repetitions`, `call_llm_compare()`, `call_llm_sweep()`,
-`llm_par_resume()`, `llm_failures()`, and `llm_log_enable()` support repeated
-runs, direct comparisons, parameter sweeps, interrupted-run recovery,
-diagnostics, and call logging. Those facilities are outside this example. Live
-execution requires `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, and
-`LLMR_RUN_VIGNETTES=true` in the R environment.
-
-```{r}
+```{r design}
 library(LLMR)
-library(dplyr)
-cfg_ds     <- llm_config("deepseek", "deepseek-chat")
-cfg_groq1  <- llm_config("groq",     "llama-3.1-8b-instant")
-cfg_groq   <- llm_config("groq",     "openai/gpt-oss-20b")
-```
-
-## Build a factorial design
-```{r}
-experiments <- build_factorial_experiments(
-  configs       = list(cfg_ds, cfg_groq1, cfg_groq),
-  user_prompts  = c("Summarize in one sentence: The Apollo program.",
-                    "List two benefits of green tea."),
-  system_prompts = c("Be concise.")
+models <- list(llm_config("deepseek", "deepseek-flash", thinking = FALSE),
+               llm_config("groq", "openai/gpt-oss-20b"))
+design <- build_factorial_experiments(
+  configs = models,
+  user_prompts = c("What is the main topic?", "What should the city address?"),
+  user_prompt_labels = c("topic", "action"),
+  system_prompts = paste("A rider says: I pay too much for buses that run late.",
+                         "Answer with one word, fare or timing."),
+  repetitions = 2
 )
-experiments
+design[c("config_label", "user_prompt_label", "repetition")]
 ```
 
-## Run unstructured
-```{r}
-setup_llm_parallel(workers = 10)
-res_unstructured <- call_llm_par(experiments, progress = TRUE)
-reset_llm_parallel()
-res_unstructured |>
-  select(provider, model, user_prompt_label, response_text, finish_reason) |>
-  head()
+## Run eight calls
+
+These calls need keys for both providers. `max_workers` limits the
+temporary pool to two R processes. If you have set up workers yourself,
+LLMR keeps them.
+
+```{r run, eval = live}
+res <- call_llm_par(design, max_workers = 2)
+res
+as.data.frame(res)[c("model", "user_prompt_label", "response_text", "finish_reason")]
+llm_failures(res)
+cat(report(res, task = "to classify a bus rider's comment"))
 ```
 
-**Understanding the results:**
+Printing the experiment gives a summary line and the first rows. A reply that ends with `"length"` ran out
+of output tokens. A `"filter"` signals a block or refusal. Both can
+have `success = TRUE`. `llm_par_resume(res)` repeats only rows where
+`success` is not `TRUE`.
 
-The `finish_reason` column shows why each response ended:
+## Ask for a reason too
 
-- `"stop"`: normal completion
-- `"length"`: hit token limit (increase `max_tokens`)
-- `"filter"`: content filter triggered
+Replace the one-word request with a description of the JSON fields.
+The parallel helper parses the replies. Call `llm_validate_structured_col()`
+to check them against the schema.
 
-The `user_prompt_label` helps track which experimental condition produced each response.
-
-## Structured version
-```{r}
-schema <- list(
-  type = "object",
-  properties = list(
-    answer = list(type="string"),
-    keywords = list(type="array", items = list(type="string"))
-  ),
-  required = list("answer","keywords"),
-  additionalProperties = FALSE
-)
-
-experiments2 <- experiments
-experiments2$config <- lapply(experiments2$config, enable_structured_output, schema = schema)
-
-setup_llm_parallel(workers = 10)
-res_structured <- call_llm_par_structured(experiments2 , .fields = c("answer","keywords") )
-reset_llm_parallel()
-
-res_structured |>
-  select(provider, model, user_prompt_label, structured_ok, answer) |>
-  head()
-
-
+```{r schema}
+schema <- list(type = "object",
+               properties = list(topic = list(type = "string", enum = list("fare", "timing")),
+                                 reason = list(type = "string")),
+               required = list("topic", "reason"), additionalProperties = FALSE)
+json_design <- design
+json_design$messages <- lapply(design$messages, function(m) {
+  m["system"] <- sub("Answer.*", "Return JSON with topic (fare or timing) and reason.",
+                     m["system"])
+  m
+})
+json_design$messages[[1]]
 ```
 
+```{r structured, eval = live}
+answers <- call_llm_par_structured(json_design, schema = schema, max_workers = 2)
+checked <- llm_validate_structured_col(answers, schema)
+checked[c("model", "user_prompt_label", "structured_valid", "topic", "reason")]
+```

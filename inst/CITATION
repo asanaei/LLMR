@@ -19,9 +19,9 @@ bibentry(
   bibtype      = "Misc",
   key          = "anes2024",
   author       = person("American National Election Studies"),
-  year         = "2025",
+  year         = "2026",
   title        = "ANES 2024 Time Series Study Full Release",
-  note         = "[dataset and documentation]. August 8, 2025",
+  note         = "[dataset and documentation]. May 19, 2026 version",
   organization = "University of Michigan and Stanford University",
   url          = "https://electionstudies.org/data-center/2024-time-series-study/"
 )

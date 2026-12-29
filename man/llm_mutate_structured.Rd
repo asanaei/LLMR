@@ -24,85 +24,85 @@ llm_mutate_structured(
 )
 }
 \arguments{
-\item{.data}{A data.frame / tibble.}
+\item{.data}{A data frame or tibble.}
 
-\item{output}{Unquoted name that becomes \strong{the new column} (generative) \emph{or}
-\strong{the prefix} for embedding columns. In shorthand form, omit this argument
+\item{output}{The unquoted name of the reply column or the prefix for
+embedding columns. To use the shorthand, omit this argument
 and pass \code{newcol = "<glue prompt>"} or
 \code{newcol = c(system = "...", user = "...")} through \code{...}.}
 
-\item{prompt}{Optional glue template string for a single user turn; reference
-any columns in \code{.data} (e.g. \code{"{id}. {question}\\nContext: {context}"}).
-Ignored if \code{.messages} is supplied.}
+\item{prompt}{A glue template for a single user turn. You can refer to
+columns in \code{.data} (e.g. \code{"{id}. {question}\\nContext: {context}"}).
+LLMR uses \code{.messages} if you supply both.}
 
-\item{.messages}{Optional \strong{named} character vector of glue templates to build
-a multi-turn message, using roles in \code{c("system","user","assistant","file")}.
-Values are glue templates evaluated per-row; all can reference multiple columns.
-For multimodal, use role \code{"file"} with a column containing a path template.}
+\item{.messages}{A character vector of glue templates for the conversation.
+Use role names from \code{c("system","user","assistant","file")}. LLMR treats
+unnamed entries as user messages. It fills the templates from each row.
+Use the role \code{"file"} for a template that gives a local file path.}
 
-\item{.config}{An \link{llm_config} object (generative or embedding).}
+\item{.config}{An \link{llm_config} object for chat or embeddings.}
 
 \item{.system_prompt}{Optional system message sent with every request when
 \code{.messages} does not include a \code{system} entry.}
 
-\item{.before, .after}{Standard \link[dplyr:relocate]{dplyr::relocate} helpers controlling where the
-generated column(s) are placed.}
+\item{.before, .after}{Column positions for the results. Use names or
+selection helpers as in \link[dplyr:relocate]{dplyr::relocate}.}
 
-\item{.schema}{Optional JSON Schema (R list). When provided, this schema is sent to
-the provider for strict validation and used for local parsing. When \code{NULL}, only
-JSON mode is enabled (no strict schema validation). The schema should follow
-JSON Schema specification (e.g., with \code{type}, \code{properties}, \code{required}).}
+\item{.schema}{Optional JSON Schema. LLMR requests the format the
+provider supports. See \code{\link[=enable_structured_output]{enable_structured_output()}}.}
 
 \item{.fields}{Optional character vector of fields to extract from parsed JSON.
-Supports:
+Use one of the following forms.
 \itemize{
 \item Character vector: \code{c("name", "score")} - extract these fields
-\item Named vector: \code{c(person_name = "name", rating = "score")} - extract and rename
-\item Nested paths: \code{c("user.name", "/data/items/0")} - dot notation or JSON Pointer
-\item \code{NULL} (default): auto-extracts all top-level properties from \code{.schema}
-\item \code{FALSE}: skip field extraction (keep only \code{structured_data} list-column)
+\item Named vector: \code{c(person_name = "name", rating = "score")} -
+extract and rename
+\item Nested paths: \code{c("user.name", "/data/items/0")} - dot notation
+or JSON Pointer
+\item \code{NULL} (default): auto-extracts all top-level properties from
+\code{.schema}
+\item \code{FALSE}: skip field extraction (keep only \code{structured_data}
+list-column)
 }}
 
-\item{.validate_local}{If TRUE (default) and \code{.schema} is provided, each
-parsed object is validated locally against the schema (requires the
-\code{jsonvalidate} package), adding \code{structured_valid} and \code{structured_error}
-columns, exactly as \code{\link[=llm_fn_structured]{llm_fn_structured()}} does.}
+\item{.validate_local}{If TRUE (default) and \code{.schema} is provided, validate
+each parsed object locally against the schema using the \code{jsonvalidate}
+package. This adds \code{structured_valid} and \code{structured_error} columns, as
+in \code{\link[=llm_fn_structured]{llm_fn_structured()}}.}
 
-\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of rows packed into a
-single generative request. The default, \code{1}, sends one request per row (the
-historical behavior). When greater than \code{1}, rows are grouped and sent in
-one call wrapped in numbered \verb{<row_1>...</row_1>} tags (see \emph{Row batching}
-below); \code{Inf} sends all rows at once. Works in generative, tag, and
-structured modes; not applicable to embedding configurations.}
+\item{.rows_per_prompt}{Number of rows to group in one chat request.
+Use a whole number or \code{Inf}. Embeddings and file attachments require
+the default of \code{1}. Use \code{Inf} to group all rows in the first request.}
 
-\item{.rowpack_payload}{One of \code{c("user","system")}. Channel to which the
-\verb{<row_i>} data block is appended when batching. The default \code{"user"} keeps a
-static system prompt cacheable; the imperative instruction is always placed
-in the system message.}
+\item{.rowpack_payload}{Put numbered rows in the user message
+(the default) or the system message.}
 
-\item{.rowpack_recovery}{How to handle rows a batched call leaves unresolved.
-One of \code{"halve_recursive"} (default), \code{"halve_once"}, \code{"singletons"},
-\code{"retry_same"}, or \code{"none"}; see \code{\link[=llm_fn]{llm_fn()}} for the precise meaning of each.}
+\item{.rowpack_recovery}{How LLMR handles rows it could not resolve from a
+grouped request. See \code{\link[=llm_fn]{llm_fn()}} for the choices and the default.}
 
-\item{...}{Passed to the underlying calls: \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} in
-generative mode, \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} in embedding mode.}
+\item{...}{Arguments for \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} with chat models or
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} with embedding models.}
 }
 \value{
 \code{.data} with the output column, the diagnostic columns, and the parsed
 structured columns (\code{structured_ok}, \code{structured_data}, one column per
-hoisted field, and \code{structured_valid}/\code{structured_error} when \code{.schema} is
-validated locally).
+extracted field, and \code{structured_valid}/\code{structured_error} when \code{.schema}
+is validated locally).
 }
 \description{
-Drop-in schema-first variant of \code{\link[=llm_mutate]{llm_mutate()}}. Produces parsed columns.
+A drop-in version of \code{\link[=llm_mutate]{llm_mutate()}} that accepts a schema and produces
+parsed columns.
 }
 \section{Shorthand syntax}{
 
-Like \code{\link[=llm_mutate]{llm_mutate()}}, this function supports shorthand syntax:
+Like \code{\link[=llm_mutate]{llm_mutate()}}, this function supports shorthand syntax.
 
 \preformatted{
-df |> llm_mutate_structured(result = "{text}", .config = cfg, .schema = schema)
-df |> llm_mutate_structured(result = c(system = "Be brief.", user = "{text}"), .config = cfg, .schema = schema)
+df |> llm_mutate_structured(result = "{text}", .config = cfg,
+                            .schema = schema)
+df |> llm_mutate_structured(
+  result = c(system = "Be brief.", user = "{text}"),
+  .config = cfg, .schema = schema)
 }
 }
 

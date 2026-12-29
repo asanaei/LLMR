@@ -13,7 +13,7 @@ llm_render_messages(
 )
 }
 \arguments{
-\item{.data}{A data.frame/tibble whose columns feed the \code{glue} templates.}
+\item{.data}{A data frame or tibble whose columns fill the \code{glue} templates.}
 
 \item{prompt}{A single \code{glue} template string (mutually exclusive with
 \code{.messages}).}
@@ -25,20 +25,19 @@ default to \code{"user"}.}
 \item{.system_prompt}{Optional system string, prepended when a row has no
 \code{"system"} message.}
 
-\item{rows}{Optional integer vector selecting which rows to render (default:
-all rows).}
+\item{rows}{Optional integer vector selecting which rows to render; all rows
+by default.}
 }
 \value{
 A list of length \code{length(rows)} (default \code{nrow(.data)}). Each element
-is either a bare character scalar (prompt only, no system) or a role-named
-character vector, identical to what the call path would dispatch.
+is either a single character string (prompt only, no system) or a
+role-named character vector, as passed to the call.
 }
 \description{
-Returns the per-row message objects that \code{\link[=llm_fn]{llm_fn()}} / \code{\link[=llm_mutate]{llm_mutate()}} would
-build from \code{prompt} or \code{.messages}, using the same internal renderer they
-use. No request is sent and no file is read or encoded; a \code{"file"} role
-stays a (glued) path string. Use this to inspect templating, roles, and
-multimodal wiring before spending anything.
+Builds the messages that \code{\link[=llm_fn]{llm_fn()}} or \code{\link[=llm_mutate]{llm_mutate()}} would create from
+\code{prompt} or \code{.messages}, one object per row. It sends no request and does
+not read or encode files; a \code{"file"} role remains a path string after
+\code{glue} substitution.
 }
 \examples{
 df <- data.frame(text = c("good", "bad"), stringsAsFactors = FALSE)

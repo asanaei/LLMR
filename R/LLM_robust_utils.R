@@ -1,47 +1,6 @@
-# LLM_robust_utils.R
-# -------------------------------------------------------------------
-# This file provides additional features that improve reliability and
-# fault tolerance of calls made through the LLMR package:
-#
-#   1. retry_with_backoff() - A generic utility that retries any function
-#      with exponential backoff (INTERNAL, not exported).
-#
-#   2. call_llm_robust() - A specialized wrapper around call_llm() with
-#      simple retry logic for rate-limit errors (HTTP 429), now
-#      enhanced with variable backoff and optional memoization.
-#
-#   3. cache_llm_call() - A caching wrapper for call_llm(), preventing
-#      repeated identical requests.
-#
-#   4. log_llm_error() - A convenience function for logging errors
-#      with timestamps.
-#
+# Typed API errors, retries and memoized calls.
 
-
-#--------- Helper
-#' Construct and throw structured LLMR errors
-#'
-#' Creates a typed error with a category-specific subclass, plus a common
-#' `llmr_api_error` base class. Extra fields (e.g., `param`) are attached
-#' as condition attributes for handlers to inspect. The parsed provider
-#' payload travels as `response_body`; the name `body` is reserved by rlang
-#' for message bullets (character or function), and storing a list there
-#' breaks the top-level display of any uncaught error.
-#'
-#' Classes produced:
-#'   - llmr_api_param_error
-#'   - llmr_api_auth_error
-#'   - llmr_api_billing_error
-#'   - llmr_api_rate_limit_error
-#'   - llmr_api_server_error
-#'   - llmr_api_unknown_error
-#'
-#' `class` prepends further classes (for example `llmr_stream_error`), and named
-#' arguments in `...` become further condition fields.
-#'
-#' @keywords internal
-#' @noRd
-.llmr_error <- function(message, category = c("param","auth","billing","rate_limit","server","unknown"),
+.llmr_error <- function(message, category = c("param","auth","billing","rate_limit","server","timeout","unknown"),
                         status_code = NA_integer_,
                         provider = NA_character_,
                         model = NA_character_,
@@ -53,7 +12,6 @@
                         class = NULL,
                         call = rlang::caller_env(),
                         ...) {
-
   category <- match.arg(category)
   cls <- c(
     class,
@@ -61,60 +19,31 @@
     "llmr_api_error", "error", "condition"
   )
 
-  # Use cli if available; fall back to rlang otherwise.
-  # cli::cli_abort() treats `message` as a glue/inline-markup template, so any
-  # literal "{...}" in a provider error string (e.g. echoed JSON fragments) would
-  # be evaluated as R code, throwing cli's own error and dropping our typed class
-  # and fields. Escape braces so the provider text is shown verbatim.
-  if (requireNamespace("cli", quietly = TRUE)) {
-    safe_message <- gsub("}", "}}", gsub("{", "{{", message, fixed = TRUE), fixed = TRUE)
-    cli::cli_abort(
-      message = safe_message,
-      class   = cls,
-      call    = call,
-      # attach fields for tryCatch handlers
-      status_code = status_code,
-      provider    = provider,
-      model       = model,
-      param       = param,
-      code        = code,
-      request_id  = request_id,
-      retry_after = retry_after,
-      response_body = response_body,
-      ...
-    )
-  } else {
-    rlang::abort(
-      message = message,
-      class   = cls,
-      call    = call,
-      status_code = status_code,
-      provider    = provider,
-      model       = model,
-      param       = param,
-      code        = code,
-      request_id  = request_id,
-      retry_after = retry_after,
-      response_body = response_body,
-      ...
-    )
-  }
+  # cli interprets braces in a provider's error message as R expressions.
+  safe_message <- gsub("}", "}}", gsub("{", "{{", message, fixed = TRUE), fixed = TRUE)
+  cli::cli_abort(
+    message = safe_message, class = cls, call = call,
+    status_code = status_code, provider = provider, model = model,
+    param = param, code = code, request_id = request_id, retry_after = retry_after,
+    response_body = response_body, ...
+  )
 }
 
+# Delays and port choices need independent draws. Parallel dispatch starts
+# from the caller's seed so hooks can reproduce their draws on each worker.
+.llmr_preserve_seed <- function(expr, reseed = FALSE) {
+  had <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  if (had) old <- get(".Random.seed", envir = globalenv())
+  on.exit({
+    if (had) assign(".Random.seed", old, envir = globalenv())
+    else if (exists(".Random.seed", envir = globalenv(), inherits = FALSE))
+      rm(".Random.seed", envir = globalenv())
+  })
+  if (reseed) set.seed(NULL)
+  force(expr)
+}
 
-
-
-# -------------------------------------------------------------------
-# 1. Exponential Backoff (Internal)
-# -------------------------------------------------------------------
-
-# A generic utility that calls a function repeatedly, waiting between failed
-# attempts. The wait honors a provider-supplied Retry-After when the error
-# carries one; otherwise it grows exponentially with multiplicative jitter so
-# parallel workers do not retry in lockstep. There is no sleep after the final
-# attempt: once the budget is spent the last error is re-raised immediately.
-# Not exported, no roxygen docs.
-
+# Jitter prevents workers with equal wait times from retrying together.
 retry_with_backoff <- function(func,
                                tries = 5,
                                initial_wait = 10,
@@ -136,50 +65,53 @@ retry_with_backoff <- function(func,
       }
     )
     if (!is.null(result)) return(result$value)
-    if (attempt == tries) break
     ra <- suppressWarnings(as.numeric(last_error$retry_after %||% NA_real_))
-    wait_time <- if (length(ra) == 1L && is.finite(ra) && ra > 0) {
-      ra
-    } else {
-      initial_wait * (backoff_factor ^ (attempt - 1L)) * stats::runif(1, 0.8, 1.2)
+    requested <- length(ra) == 1L && !is.na(ra) && ra >= 0
+    if (requested && ra > 300) {
+      last_error$message <- paste0(last_error$message, "\nThe provider asked for a wait of ",
+                                   ra, " seconds. LLMR stops for waits over 300 seconds.")
+      break
     }
+    if (attempt == tries) break
+    delay <- if (requested) ra else initial_wait * backoff_factor ^ (attempt - 1L)
+    # A requested wait is a minimum, so its jitter only adds time.
+    low <- if (requested) 1 else 0.8
+    wait_time <- delay * .llmr_preserve_seed(stats::runif(1, low, 1.2), reseed = TRUE)
+    if (requested) wait_time <- min(wait_time, 300)
     message(sprintf("Attempt %d of %d failed: %s", attempt, tries,
                     conditionMessage(last_error)))
-    message(sprintf("Waiting %s seconds before retry...", format(round(wait_time, 1))))
+    message("Waiting ", .llmr_count(round(wait_time, 1), "second"), " before retry...")
     Sys.sleep(wait_time)
   }
-  # Re-raise the last real error so its typed class, status_code, and provider
-  # message survive for downstream handlers, instead of a generic message.
   if (!is.null(last_error)) stop(last_error) else stop("All attempts failed.")
 }
 
-# -------------------------------------------------------------------
-# 2. Rate-Limit-Aware LLM API Call
-# -------------------------------------------------------------------
-
-#' Robustly Call LLM API (Simple Retry)
+#' Call an LLM API with retries
 #'
-#' Wraps \code{\link{call_llm}} so that transient failures are retried while
-#' permanent ones fail fast. Retried conditions are rate limits (HTTP 429),
-#' server errors (HTTP 5xx and 408), and network-level interruptions
-#' (timeouts, connection resets, DNS failures). Errors that retrying cannot
-#' fix, such as an invalid parameter (400), a missing key (401/403), or a
-#' prompt that exceeds the context window, are raised immediately.
+#' Retries [call_llm()] after rate limits, server errors and network failures,
+#' including connection timeouts. It stops if the request reaches the time
+#' limit in [llm_config()] because the provider may have charged for the call.
 #'
-#' When the provider supplies a \code{Retry-After} header with a 429, the wait
-#' honors it; otherwise waits grow exponentially with a little jitter so that
-#' parallel workers do not retry in lockstep.
+#' The provider can set the wait in seconds or give a date in `Retry-After`.
+#' LLMR stops if the provider asks for more than five minutes. Otherwise,
+#' it waits the requested time plus a random extra of up to 20 percent,
+#' capped at five minutes. Without a usable header, waits grow exponentially
+#' and vary by up to 20 percent. These draws leave R's random stream unchanged.
 #'
 #' @param config An \code{llm_config} object from \code{\link{llm_config}}.
 #' @param messages A list of message objects (or character vector for embeddings).
 #' @param tries Integer. Total number of attempts (the first call plus retries)
 #'   before giving up. Default is 5.
-#' @param wait_seconds Numeric. Initial wait time (seconds) before the first retry. Default is 2.
-#' @param backoff_factor Numeric. Multiplier for wait time after each failure. Default is 3.
+#' @param wait_seconds Numeric. Initial wait time (seconds) before the first
+#'   retry. Default is 2.
+#' @param backoff_factor Numeric. Multiplier for wait time after each failure.
+#'   Default is 3.
 #' @param verbose Logical. If TRUE, prints the full API response.
-#' @param memoize Logical. If TRUE, calls are cached to avoid repeated identical requests. Default is FALSE.
+#' @param memoize Logical. If TRUE, calls are cached to avoid repeated
+#'   identical requests. Default is FALSE.
 #'
-#' @return The successful result from \code{\link{call_llm}}, or an error if all retries fail.
+#' @return The successful result from \code{\link{call_llm}}, or an error if all
+#'   retries fail.
 #' @seealso
 #' \code{\link{call_llm}} for the underlying, non-robust API call.
 #' \code{\link{llm_config}} to create the configuration object.
@@ -204,27 +136,41 @@ call_llm_robust <- function(config, messages,
                             backoff_factor = 3,
                             verbose = FALSE,
                             memoize = FALSE) {
-
-  # Internal helper that calls either the direct function or the cached variant
-  call_func <- function() {
-    if (memoize) {
-      if (!requireNamespace("memoise", quietly = TRUE)) {
-        stop("memoize=TRUE requires the 'memoise' package. Please install it (install.packages('memoise')).")
-      }
-      return(cache_llm_call(config, messages, verbose = verbose))
-    } else {
-      return(call_llm(config, messages, verbose = verbose))
+  if (memoize && !isFALSE(llm_log_active()$reuse))
+    stop("Set memoize = FALSE when reading replies from a log.", call. = FALSE)
+  row <- parent.frame()[[".llmr_prepared_row"]]
+  retry <- NULL
+  if (!is.null(row) || !is.null(getOption("llmr.log_file"))) {
+    force(config)
+    if (!missing(messages)) force(messages)
+    retry <- .llmr_new_context(config)
+    retry$robust <- TRUE
+    if (!is.null(row)) {
+      retry$attempt <- row$attempt
+      retry$prepared <- config
+      retry$adapted <- row$adapted
+      retry$record <- row$record
+      retry$resume <- row$resume
+      retry$worker <- TRUE
+    } else if (!isTRUE(retry$worker)) {
+      counts <- .llmr_log_state$session$counts
+      on.exit(if (is.null(returnValue())) .llmr_release_draw(counts, retry$record), add = TRUE)
     }
   }
+  method <- if (!is.null(row)) row$method else .llmr_override(config, parent.frame())
+  call_func <- function() {
+    # Between attempts a calling handler can make an independent call.
+    .llmr_retry_context <- retry
+    if (!is.null(retry)) retry$changes <- list()
+    if (length(method)) assign(names(method), method[[1L]], envir = environment())
+    if (!memoize) return(call_llm(config, messages, verbose = verbose))
+    cache_llm_call(config, messages, verbose = verbose)
+  }
 
-  # Error filter for retry_with_backoff: only retry conditions that can change
-  # on a second attempt.
   is_retryable_error <- function(e) {
-    # Typed LLMR conditions carry an exact category: rate limits and server
-    # errors are transient; param/auth/billing/unknown are permanent, whatever
-    # their message text happens to contain (e.g., "context length exceeded").
-    # Billing blocks in particular cannot clear on a retry: the account has to
-    # change first.
+    if (inherits(e, c("llmr_reuse_miss", "llmr_local_install_error", "llmr_local_declined")))
+      return(FALSE)
+    # A permanent API error may contain words that suggest a network failure.
     if (inherits(e, "llmr_api_rate_limit_error") || inherits(e, "llmr_api_server_error")) {
       return(TRUE)
     }
@@ -253,26 +199,12 @@ call_llm_robust <- function(config, messages,
   )
 }
 
-# -------------------------------------------------------------------
-# 3. Caching Wrapper
-# -------------------------------------------------------------------
-
-#' Memoized call path used when call_llm_robust(memoize = TRUE).
 #' @importFrom memoise memoise
-#' @keywords internal
 #' @noRd
 cache_llm_call <- memoise::memoise(function(config, messages, verbose = FALSE) {
-  if (!requireNamespace("memoise", quietly = TRUE)) {
-    stop("Caching requires the 'memoise' package. Please install it (install.packages('memoise')).")
-  }
   call_llm(config, messages, verbose = verbose)
 })
 
-# -------------------------------------------------------------------
-# 4. Error Logging
-# -------------------------------------------------------------------
-
-# Internal error reporter for call_llm_robust().
 log_llm_error <- function(err) {
   stamp <- Sys.time()
   msg <- conditionMessage(err)

@@ -1,46 +1,27 @@
 ---
-title: "Presidential Speech Analysis with Embeddings"
+title: "Compare passages from inaugural addresses"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Presidential Speech Analysis with Embeddings}
+  %\VignetteIndexEntry{Compare passages from inaugural addresses}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
-  %\DontRun
 ---
 
-
-```{r}
-knitr::opts_chunk$set(
-  collapse = TRUE,
-  comment = "#>"
-)
+```{r execution, include = FALSE}
 is_package_check <- nzchar(Sys.getenv("_R_CHECK_PACKAGE_NAME_")) ||
   nzchar(Sys.getenv("_R_CHECK_CRAN_INCOMING_"))
-# Run live embedding calls only when explicitly requested and never during a
-# package check (they cost money and need a Gemini key).
-run_llmr_vignette <-
+live <-
   identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true") &&
   !is_package_check
 ```
 
-Which selected inaugural-address excerpts are closest in an embedding space?
-This vignette represents the excerpts as vectors and compares their cosine
-similarity. Similarity among these selected excerpts is not a measure of
-presidential rhetoric in general; it describes these passages under one
-embedding model and preprocessing workflow.
-
-Live calls require `GEMINI_API_KEY` and `LLMR_RUN_VIGNETTES=true` in the R
-environment. They do not run during package checks.
-
-```{r setup}
-library(LLMR)
-```
-
-## Prepare the Text Data
-
-We'll analyze excerpts from several U.S. presidential inaugural addresses:
+A cosine similarity compares the directions of two vectors. Here
+each vector represents the opening of an inaugural address. The
+comparison depends on the passages and the embedding model. It
+cannot tell us how similar two presidents' speeches are in general.
 
 ```{r data}
+library(LLMR)
 text_input <- c(
   Washington = "Among the vicissitudes incident to life no event could have filled me with greater anxieties than that of which the notification was transmitted by your order, and received on the 14th day of the present month. On the one hand, I was summoned by my Country, whose voice I can never hear but with veneration and love, from a retreat which I had chosen with the fondest predilection, and, in my flattering hopes, with an immutable decision, as the asylum of my declining years--a retreat which was rendered every day more necessary as well as more dear to me by the addition of habit to inclination, and of frequent interruptions in my health to the gradual waste committed on it by time. On the other hand, the magnitude and difficulty of the trust to which the voice of my country called me, being sufficient to awaken in the wisest and most experienced of her citizens a distrustful scrutiny into his qualifications, could not but overwhelm with despondence one who (inheriting inferior endowments from nature and unpracticed in the duties of civil administration) ought to be peculiarly conscious of his own deficiencies. In this conflict of emotions all I dare aver is that it has been my faithful study to collect my duty from a just appreciation of every circumstance by which it might be affected. All I dare hope is that if, in executing this task, I have been too much swayed by a grateful remembrance of former instances, or by an affectionate sensibility to this transcendent proof of the confidence of my fellow-citizens, and have thence too little consulted my incapacity as well as disinclination for the weighty and untried cares before me, my error will be palliated by the motives which mislead me, and its consequences be judged by my country with some share of the partiality in which they originated.",
   Adams = "When it was first perceived, in early times, that no middle course for America remained between unlimited submission to a foreign legislature and a total independence of its claims, men of reflection were less apprehensive of danger from the formidable power of fleets and armies they must determine to resist than from those contests and dissensions which would certainly arise concerning the forms of government to be instituted over the whole and over the parts of this extensive country. Relying, however, on the purity of their intentions, the justice of their cause, and the integrity and intelligence of the people, under an overruling Providence which had so signally protected this country from the first, the representatives of this nation, then consisting of little more than half its present number, not only broke to pieces the chains which were forging and the rod of iron that was lifted up, but frankly cut asunder the ties which had bound them, and launched into an ocean of uncertainty.",
@@ -53,74 +34,42 @@ text_input <- c(
 )
 ```
 
-## Configure Embedding Model
+Use a Gemini key for hosted embeddings. To work on your own computer,
+install the English model in [Local models](local-models.html) and
+use the second configuration instead. Keep the same model for all
+passages. The text names become row names on the matrix.
 
 ```{r config}
-embed_cfg <- llm_config(
-  provider  = "gemini",
-  model     = "gemini-embedding-001",
-  task_type = "CLASSIFICATION",
-  embedding = TRUE
-)
+cfg <- llm_config("gemini", "gemini-embedding-2")
+# For local embeddings, replace the line above with
+# cfg <- llm_config("llamacpp", "mxbai-embed-xsmall")
 ```
 
-## Generate Embeddings
-
-```{r embeddings}
-if (run_llmr_vignette) {
-  embeddings <- get_batched_embeddings(
-    texts = text_input,
-    embed_config = embed_cfg,
-    batch_size = 5
-  )
-} else {
-  embeddings <- NULL
-  message("Set LLMR_RUN_VIGNETTES=true to generate live Gemini embeddings.")
-}
+```{r embeddings, eval = live}
+embeddings <- get_batched_embeddings(text_input, cfg, batch_size = 5)
+dim(embeddings)
 ```
 
-## Analyze Similarity
+## Compare the passages
 
-```{r analysis}
-if (run_llmr_vignette) {
-  # Compute correlation matrix
-  cors <- cor(t(embeddings))
-  print(round(cors, 2))
-} else {
-  message("Set LLMR_RUN_VIGNETTES=true to compute live embedding similarities.")
-}
+Check that every passage has a finite vector of positive length.
+Divide each row by its length. The dot product of two rows then
+gives their cosine similarity.
+
+```{r analysis, eval = live}
+size <- sqrt(rowSums(embeddings^2))
+stopifnot(all(is.finite(size)), all(size > 0))
+similarity <- tcrossprod(embeddings / size)
+round(similarity, 2)
 ```
 
-```{r clustering}
-if (run_llmr_vignette) {
-  # Normalize embeddings for cosine similarity
-  embd_normalized <- t(apply(embeddings, 1,
-                            function(x) x / sqrt(sum(x^2))))
+The diagonal compares each passage with itself. Look for large
+values off the diagonal. To group passages, use one minus the
+similarity as a distance. Average linkage compares groups by the
+mean distance between their members.
 
-  # Compute cosine similarity matrix
-  sim_matrix <- embd_normalized %*% t(embd_normalized)
-
-  # Convert similarity to distance
-  dist_matrix <- 1 - sim_matrix
-
-  # Convert to a distance object
-  dist_object <- as.dist(dist_matrix)
-
-  # Perform hierarchical clustering
-  hc <- hclust(dist_object, method = "ward.D2")
-  plot(hc, main = "Clustering of Presidential Inaugural Speeches\n(opening excerpts)")
-} else {
-  message("Set LLMR_RUN_VIGNETTES=true to run live embedding clustering.")
-}
+```{r clustering, eval = live}
+tree <- hclust(as.dist(1 - similarity), method = "average")
+plot(tree, main = "Opening passages of inaugural addresses",
+     xlab = "", sub = "", ylab = "Average cosine distance")
 ```
-
-## Expected Results
-
-When run with a valid API key, this analysis would:
-
-1. Generate high-dimensional embeddings for each presidential speech excerpt
-2. Show correlation patterns between different presidents' rhetorical styles
-3. Create a dendrogram clustering presidents by linguistic similarity
-4. Suggest patterns that can be inspected against known period, genre, and rhetorical differences
-
-**To run this vignette yourself:** Set your Gemini API key in your environment and set `LLMR_RUN_VIGNETTES=true` before rendering the vignette.

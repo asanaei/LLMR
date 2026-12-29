@@ -2,7 +2,7 @@
 % Please edit documentation in R/preview.R
 \name{llm_preview}
 \alias{llm_preview}
-\title{Preview a tidy LLM call without spending anything}
+\title{Preview a tidy LLM call}
 \usage{
 llm_preview(
   .data,
@@ -16,11 +16,13 @@ llm_preview(
   .return = c("columns", "text", "object"),
   .rows_per_prompt = 1L,
   rows = NULL,
-  max_chars = 500L
+  max_chars = 500L,
+  .labels = NULL,
+  .rowpack_payload = c("user", "system")
 )
 }
 \arguments{
-\item{.data}{A data.frame/tibble whose columns feed the \code{glue} templates.}
+\item{.data}{A data frame or tibble whose columns fill the \code{glue} templates.}
 
 \item{prompt}{A single \code{glue} template string (mutually exclusive with
 \code{.messages}).}
@@ -32,12 +34,10 @@ default to \code{"user"}.}
 \item{.system_prompt}{Optional system string, prepended when a row has no
 \code{"system"} message.}
 
-\item{.config}{Optional \code{\link[=llm_config]{llm_config()}}. When supplied, preview checks the
-embedding-vs-row-batching conflict; otherwise config-dependent checks are
-skipped.}
+\item{.config}{An optional \code{\link[=llm_config]{llm_config()}}. The preview uses it to check
+row packing and show omitted settings in \code{issues}.}
 
-\item{.structured}{Logical; if \code{TRUE}, the call would request structured
-JSON output. Used only to validate \code{.schema}/\code{.tags} combinations.}
+\item{.structured}{Set to \code{TRUE} to preview a structured JSON request.}
 
 \item{.schema}{Optional JSON schema (list). Flagged if supplied without
 \code{.structured = TRUE}.}
@@ -45,40 +45,36 @@ JSON output. Used only to validate \code{.schema}/\code{.tags} combinations.}
 \item{.tags}{Optional character vector of tag names. Flagged if combined with
 \code{.structured = TRUE} (structured takes precedence).}
 
-\item{.return}{One of \code{"columns"}, \code{"text"}, \code{"object"}. Only used to flag
-the unsupported \code{"object"} + batching combination.}
+\item{.return}{One of \code{"columns"}, \code{"text"}, \code{"object"}. Used only to flag
+the unsupported combination of \code{"object"} and batching.}
 
 \item{.rows_per_prompt}{Rows per call. \code{1} (default) means one call per row;
 \verb{> 1} or \code{Inf} packs rows into batched calls.}
 
-\item{rows}{Optional integer vector selecting which rows to render (default:
-all rows).}
+\item{rows}{Optional integer vector selecting which rows to render; all rows
+by default.}
 
 \item{max_chars}{Truncate each row's rendered preview to this many characters
 (default 500). Set higher to see full prompts.}
+
+\item{.labels}{Labels for \code{\link[=llm_mutate]{llm_mutate()}}. The preview lists labels missing
+from each row's full message text. It ignores case and skips file paths.}
+
+\item{.rowpack_payload}{Put the numbered rows in the user message
+(the default) or the system message.}
 }
 \value{
 A tibble of class \code{llmr_preview}, one row per previewed input row,
 with columns: \code{row}, \code{ok} (no issues), \code{roles}, \code{rendered_preview},
-\code{chars}, \code{has_file}, \code{file_ok}, \code{rowpack_id}, \code{rows_per_prompt}, \code{rowpack_row}, and
-\code{issues} (a list-column of character vectors).
+\code{chars}, \code{has_file}, \code{file_ok}, \code{rowpack_id}, \code{rows_per_prompt},
+\code{rowpack_row}, and \code{issues} (a list-column of character vectors).
 }
 \description{
-Renders every row exactly as \code{\link[=llm_fn]{llm_fn()}} / \code{\link[=llm_mutate]{llm_mutate()}} would (no API call,
-no file I/O), then reports a tidy, row-level summary: the rendered text, the
-roles, character counts, file presence and existence, the batch plan, and a
-list-column of \code{issues}. Problems that would only surface mid-run (a missing
-file, a \code{"file"} role combined with \code{.rows_per_prompt > 1}, an embedding config
-with row batching, \code{.return = "object"} with batching, a schema supplied
-without \code{.structured}, a template that references \code{NA} values or renders an
-empty prompt, a file part with no accompanying user text, or a tag name that
-collides with the batched \verb{<row_N>} protocol) are collected per row so you
-see all of them at once rather than hitting the first error.
-}
-\details{
-Batched data travels inside numbered \verb{<row_i>...</row_i>} tags; the
-\code{rowpack_id} / \code{rows_per_prompt} / \code{rowpack_row} columns show how rows would be
-grouped into calls at the given \code{.rows_per_prompt}.
+\code{llm_preview()} shows each row's messages, including text LLMR adds for
+tags and JSON, before any request. Rows packed together show the same
+numbered message, including rows outside the selection. By default, packed
+rows appear in the user message, as in \code{\link[=llm_mutate]{llm_mutate()}}. The preview checks
+file paths without reading the files and skips hooks.
 }
 \examples{
 df <- data.frame(text = c("a", "b", "c"), stringsAsFactors = FALSE)

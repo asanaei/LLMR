@@ -1,0 +1,75 @@
+# Installs local models on each system, asks each one a question, and compares
+# the embeddings of three sentences. Started by hand from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Model names from llm_local_models(), separated by spaces
+        default: smollm2-360m mxbai-embed-xsmall
+
+name: local-models
+
+permissions:
+  contents: read
+
+jobs:
+  local-models:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      LLMR_MODELS: ${{ inputs.models }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: local::.
+
+      - name: Run the models
+        shell: Rscript {0}
+        run: |
+          library(LLMR)
+          known <- llm_local_models()
+          failed <- character()
+          for (model in strsplit(trimws(Sys.getenv("LLMR_MODELS")), "\\s+")[[1]]) {
+            result <- tryCatch({
+              llm_local_install(model, accept_license = TRUE)
+              entry <- known[match(model, known$name), ]
+              if (entry$kind == "embedding") {
+                x <- get_batched_embeddings(c(
+                  "The town opened a library for children.",
+                  "The city opened a place where children can borrow books.",
+                  "A whale swims across the ocean."), llm_config("llamacpp", model))
+                x <- x / sqrt(rowSums(x^2))
+                near <- sum(x[1, ] * x[2, ])
+                far <- sum(x[1, ] * x[3, ])
+                stopifnot(near > far)
+                sprintf("similarity %.2f for the related sentences, %.2f for the others", near, far)
+              } else {
+                config <- llm_config("llamacpp", model, temperature = 0,
+                                     thinking = FALSE, max_tokens = 48)
+                reply <- if (entry$base) {
+                  llm_continue(config, prompt = "The capital of France is", max_tokens = 8)$text
+                } else {
+                  as.character(call_llm(config, "What is the capital of France? Answer with one word."))
+                }
+                if (!grepl("Paris", reply)) stop("Unexpected reply: ", reply)
+                trimws(reply)
+              }
+            }, error = function(e) {
+              failed <<- c(failed, model)
+              paste("FAILED:", conditionMessage(e))
+            })
+            cat(model, ": ", result, "\n", sep = "")
+          }
+          print(as.data.frame(llm_local_status()$servers))
+          llm_local_stop()
+          if (length(failed)) stop("Failed: ", toString(failed))

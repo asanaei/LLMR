@@ -2,7 +2,7 @@
 % Please edit documentation in R/LLMR_tidy.R
 \name{llm_fn}
 \alias{llm_fn}
-\title{Apply an LLM prompt over vectors/data frames}
+\title{Apply an LLM prompt to a vector or data frame}
 \usage{
 llm_fn(
   x,
@@ -21,20 +21,20 @@ llm_fn(
 )
 }
 \arguments{
-\item{x}{A character vector \emph{or} a data.frame/tibble.}
+\item{x}{A character vector, data frame, or tibble.}
 
-\item{prompt}{A glue template string. With a data-frame you may reference
-columns (\code{{col}}); with a vector the placeholder is \code{{x}}.}
+\item{prompt}{A glue template string. For a data frame, use column names
+(\code{{col}}); for a vector, use \code{{x}}.}
 
 \item{.config}{An \link{llm_config} object.}
 
 \item{.system_prompt}{Optional system message (character scalar).}
 
-\item{...}{Passed unchanged to \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} (e.g. \code{tries},
-\code{progress}, \code{verbose}).}
+\item{...}{Arguments for \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} with chat models or
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} with embedding models.}
 
-\item{.tags}{Optional character vector of XML-like tag names to request and parse.
-When supplied, delegates to \code{\link[=llm_fn_tags]{llm_fn_tags()}} for tag-based extraction.}
+\item{.tags}{Optional character vector of XML-like tag names to request
+and parse. Uses \code{\link[=llm_fn_tags]{llm_fn_tags()}} to extract the tags.}
 
 \item{.fields}{Optional field selector for tag extraction (see \code{\link[=llm_fn_tags]{llm_fn_tags()}}).}
 
@@ -42,93 +42,69 @@ When supplied, delegates to \code{\link[=llm_fn_tags]{llm_fn_tags()}} for tag-ba
 returns a tibble of diagnostic columns; \code{"text"} returns a character
 vector; \code{"object"} returns a list of \code{llmr_response} (or \code{NA} on failure).}
 
-\item{.na_action}{What to do with elements whose template references an \code{NA}
-value. \code{"send"} (default) renders \code{NA} as an empty string and sends the
-prompt anyway; \code{"skip"} does not call the API for those elements and
-returns \code{NA} for them (\code{finish_reason = "skipped"} in column mode);
-\code{"error"} stops before any call is made. \code{"skip"}/\code{"error"} are not
-available together with \code{.tags}.}
+\item{.na_action}{\code{"send"} replaces missing values with empty strings.
+\code{"skip"} omits those requests and leaves missing answers with
+\code{finish_reason = "skipped"} in columns mode. \code{"error"} stops before
+sending. Tags require \code{"send"}.}
 
-\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of input elements packed
-into a single generative request. The default, \code{1}, sends one request per
-element (the historical behavior). When greater than \code{1}, elements are
-grouped and transmitted in one call wrapped in numbered
-\verb{<row_1>...</row_1>} tags (see \emph{Row batching} below); \code{Inf} sends all
-elements in a single call. Ignored for embedding configurations, which use
-\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} instead.}
+\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of input elements
+per generative request. The default, \code{1}, sends one request per element.
+Use \code{Inf} for one initial group. Embeddings require the default value.
+Use \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} for embedding batches.}
 
-\item{.rowpack_payload}{One of \code{c("user","system")}. Channel to which the
-\verb{<row_i>} data block is appended when batching. The imperative instruction
-is always placed in the system message; this argument controls only where
-the data goes. The default, \code{"user"}, keeps a static system prompt
-cacheable.}
+\item{.rowpack_payload}{Put the numbered rows in the user message
+(the default) or the system message.}
 
-\item{.rowpack_recovery}{How to handle rows that a batched call leaves
-unresolved (dropped, malformed, or truncated). One of:
+\item{.rowpack_recovery}{How to handle unresolved rows (dropped, malformed,
+or truncated) from a batched call. One of:
 \describe{
-\item{\code{"halve_recursive"}}{(default) re-issue the unresolved rows at half
-the batch size, recursing down to single rows.}
-\item{\code{"halve_once"}}{re-issue at half the batch size exactly once, then
-give up on any still-unresolved rows.}
-\item{\code{"singletons"}}{re-issue each unresolved row on its own.}
-\item{\code{"retry_same"}}{re-issue the failed batch once at the same size.}
+\item{\code{"halve_recursive"}}{The default resends unresolved rows in
+smaller groups as needed, down to single rows.}
+\item{\code{"halve_once"}}{Resend in smaller groups once.}
+\item{\code{"singletons"}}{resend each unresolved row separately.}
+\item{\code{"retry_same"}}{Retry the unresolved rows together once.}
 \item{\code{"none"}}{do not recover; unresolved rows are returned as \code{NA}.}
 }
-Recovery is bounded by an internal call budget so it always terminates.}
+With either halving method, LLMR normally halves the group size and
+rounds up. It can go straight to single rows, for example if the
+request exceeds the model's context limit. Recovery has a call limit.}
 }
 \value{
-For generative mode:
+In generative mode:
 \itemize{
 \item \code{.return = "text"}: character vector
 \item \code{.return = "columns"}: tibble with diagnostics
 \item \code{.return = "object"}: list of \code{llmr_response} (or \code{NA} on failure;
-unavailable when \code{.rows_per_prompt > 1})
-For embedding mode, always a numeric matrix.
+unavailable for plain text when \code{.rows_per_prompt > 1})
 }
+
+With \code{.tags}, \code{"object"} returns parsed tag lists and \code{"text"} returns
+\code{NA} for incomplete tags. Embedding calls return a matrix or \code{NULL}
+when there are no texts to embed.
 }
 \description{
-Apply an LLM prompt over vectors/data frames
+Apply an LLM prompt to a vector or data frame
 }
 \section{Batching, chunking, and row packing}{
 
-"Batch" appears in three distinct senses in LLMR, and they are easy to keep
-apart once you note which path each belongs to. (1) The asynchronous provider
-Batch API (\code{\link[=llm_batch_submit]{llm_batch_submit()}} and friends) defers a whole job for later
-delivery at a reduced price; it is the only deferred path here. (2) In the
-embedding path, \code{\link[=get_batched_embeddings]{get_batched_embeddings()}}'s \code{batch_size} sets how many texts
-go in one synchronous embedding request, bounded by the provider's per-call
-limit. (3) In the generative path, the \code{.rows_per_prompt} argument here packs
-several data rows into one generative prompt and parses them back into rows.
-Senses (2) and (3) are synchronous: \code{batch_size} and \code{.rows_per_prompt}
-control how work is grouped into requests, not the per-token rate, so the
-synchronous helpers do not themselves apply a provider discount. Pricing is a
-separate axis: several providers bill batched \emph{embeddings} at a reduced rate
-through a dedicated async/batch tier (the embedding analogue of (1)), so
-embeddings are not categorically full-price; that discount is a property of
-the endpoint, not of \code{batch_size}. Row packing (3) can still lower total
-tokens by amortizing shared prompt overhead across rows, again without
-changing the rate.
+\code{\link[=llm_batch_submit]{llm_batch_submit()}} sends the job to the provider to process in the
+background. Use \code{\link[=llm_batch_fetch]{llm_batch_fetch()}} to retrieve the results after it finishes.
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} groups texts by \code{batch_size}.
+For chat, \code{.rows_per_prompt} groups rows in a request to save repeated
+text. Grouping changes the number of requests. The provider sets the
+price per token.
 }
 
 \section{Row packing}{
 
-With \code{.rows_per_prompt > 1}, several input elements travel in one generative
-request: LLMR wraps each element's prompt in a numbered tag,
-\verb{<row_1>...</row_1>}, \verb{<row_2>...</row_2>}, and so on, appends that block to
-the message (see \code{.rowpack_payload}), and instructs the model to answer each
-item inside a matching numbered tag. The reply is split back into the
-original elements by those numbers. Batching trades a smaller number of
-(larger) requests for some dependence on the model following the protocol; it
-is most useful with capable models at \code{temperature = 0}, and it is a net loss
-when the model ignores the wrapping. Results are deterministic given the
-model's outputs: partitioning and parsing add no randomness. Rows the model
-drops, reorders, duplicates, or truncates are detected and re-issued
-according to \code{.rowpack_recovery}. Because a batch shares one underlying call,
-token counts are reported once per batch (on its first resolved row, \code{NA}
-elsewhere), as is the wall-clock duration, so that summing those columns is
-correct. When a batch reply is entirely unusable and its rows succeed only
-through recovery calls, the failed call's spend has no successful row to
-land on, so sums can slightly undercount in heavy-recovery runs.
+LLMR wraps each item in a numbered tag such as \verb{<row_1>...</row_1>} and
+matches replies by number, even if they arrive out of order.
+With tag output, the field tags go inside each numbered block.
+Single rows use the ordinary format. Only unresolved rows need recovery.
+A column result includes \code{rowpack_id}, \code{rows_per_prompt} and \code{rowpack_row}
+if a multirow request resolves at least one row. Token counts and
+duration appear once on the first resolved row or a terminal failure.
+Totals can miss requests that resolved no rows before a retry.
 }
 
 \examples{

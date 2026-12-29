@@ -2,7 +2,7 @@
 % Please edit documentation in R/LLM_parallel_utils.R
 \name{build_factorial_experiments}
 \alias{build_factorial_experiments}
-\title{Build Factorial Experiment Design}
+\title{Build a factorial experiment design}
 \usage{
 build_factorial_experiments(
   configs,
@@ -19,37 +19,42 @@ build_factorial_experiments(
 
 \item{user_prompts}{Character vector (or list) of user-turn prompts.}
 
-\item{system_prompts}{Optional character vector of system messages. These are
-fully crossed with the user prompts (every combination appears), like the
-other factors. Missing/NA values are ignored; those messages are user-only.}
+\item{system_prompts}{Optional character vector of system messages. Each
+system prompt is paired with each user prompt, as with the other factors.
+Missing/NA values are ignored; those messages are user-only.}
 
-\item{repetitions}{Integer. Number of repetitions per combination. Default is 1.}
+\item{repetitions}{Integer. Number of repetitions per combination.
+Default is 1.}
 
-\item{config_labels}{Character vector of labels for configs. If NULL, uses "provider_model".}
+\item{config_labels}{Character vector of labels for configs. If NULL,
+uses "provider_model".}
 
 \item{user_prompt_labels}{Optional labels for the user prompts.}
 
 \item{system_prompt_labels}{Optional labels for the system prompts.}
 }
 \value{
-A tibble with columns: config (list-column), messages (list-column),
-config_label, user_prompt_label, system_prompt_label, and repetition. Ready for use with call_llm_par().
+A tibble with config and messages list-columns, config_label,
+user_prompt_label, system_prompt_label, and repetition. Ready for use
+with call_llm_par().
 }
 \description{
-Creates a tibble of experiments for factorial designs where you want to test
-all combinations of configs, messages, and repetitions with automatic metadata.
+Creates a tibble with every combination of configurations, messages,
+and repetitions, with metadata.
 }
 \examples{
 \dontrun{
   # Factorial design: 3 configs x 2 user prompts x 10 reps = 60 experiments
-  configs <- list(gpt4_config, claude_config, llama_config)
+  configs <- list(llm_config("openai", "gpt-6-luna"),
+                  llm_config("anthropic", "claude-sonnet-5-6"),
+                  llm_config("groq", "openai/gpt-oss-20b"))
   user_prompts <- c("Control prompt", "Treatment prompt")
 
   experiments <- build_factorial_experiments(
     configs = configs,
     user_prompts = user_prompts,
     repetitions = 10,
-    config_labels = c("gpt4", "claude", "llama"),
+    config_labels = c("luna", "claude", "gpt-oss"),
     user_prompt_labels = c("control", "treatment")
   )
 

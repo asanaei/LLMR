@@ -13,26 +13,26 @@ llm_render_template(config, messages, prefill = NULL, thinking = NULL)
 
 \item{prefill}{Text the assistant's turn starts with.}
 
-\item{thinking}{For reasoning models such as Qwen3. With \code{FALSE} the
-template closes the model's reasoning block before the reply, so
-\code{prefill} opens the answer; with \code{TRUE} the turn is left open and
-\code{prefill} is placed where the model would begin, so it can also open the
-reasoning (for Qwen3, start it with \code{"<think>\\n"}). By default the
-configuration's \code{thinking} setting, or else \code{FALSE}.}
+\item{thinking}{For reasoning models such as Qwen3. If \code{FALSE}, the
+template closes the model's reasoning block before the reply, and
+\code{prefill} starts the answer. If \code{TRUE}, the turn remains open and
+\code{prefill} is placed where the model would begin. It can also start the
+reasoning (for Qwen3, start it with \code{"<think>\\n"}). Defaults to the
+configuration's \code{thinking} setting, or \code{FALSE} if unset.}
 }
 \value{
 One string.
 }
 \description{
-Applies the model's own chat template, as llama.cpp does for a chat
-request, and returns the resulting text. With \code{prefill}, the text ends with
-the beginning of the assistant's turn, which is the context
-\code{\link[=llm_continue]{llm_continue()}}, \code{\link[=llm_next_token]{llm_next_token()}}, and \code{\link[=llm_score]{llm_score()}} use.
+Applies the model's chat template, as llama.cpp does for a chat request,
+and returns the resulting text. With \code{prefill}, the text ends with the
+beginning of the assistant's turn. \code{\link[=llm_continue]{llm_continue()}}, \code{\link[=llm_next_token]{llm_next_token()}},
+and \code{\link[=llm_score]{llm_score()}} use this text as context.
 }
 \examples{
-if (llm_local_ready("smollm2-135m")) {
-  cfg <- llm_config("llamacpp", "smollm2-135m")
-  llm_local_start("smollm2-135m", threads = 2)
+if (llm_local_ready("smollm2-360m")) {
+  cfg <- llm_config("llamacpp", "smollm2-360m")
+  llm_local_start("smollm2-360m", threads = 2)
   cat(llm_render_template(cfg, "Name a color.", prefill = "My answer is"))
   llm_local_stop()
 }

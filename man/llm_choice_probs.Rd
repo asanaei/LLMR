@@ -36,17 +36,16 @@ the assistant's turn (see \code{\link[=llm_render_template]{llm_render_template(
 A tibble with \code{option}, \code{logprob}, \code{n_tokens}, and \code{prob}.
 }
 \description{
-Scores each option as a continuation of the same context with
-\code{\link[=llm_score]{llm_score()}} and returns its total log-probability and its probability
-renormalized over the options. Longer options have lower total
-probabilities by construction, so options of similar length, such as
-\code{"Yes"} and \code{"No"}, compare most directly; \code{n_tokens} is reported for that
-reason.
+The function scores each option after the same context with \code{\link[=llm_score]{llm_score()}}.
+It adds the token log-probabilities for each option and scales the option
+probabilities to sum to one. Longer options can score higher if the model
+gives their tokens high enough probabilities. Use \code{n_tokens} to check how
+many tokens each score covers.
 }
 \examples{
-if (llm_local_ready("smollm2-135m")) {
-  cfg <- llm_config("llamacpp", "smollm2-135m")
-  llm_local_start("smollm2-135m", threads = 2)
+if (llm_local_ready("smollm2-360m")) {
+  cfg <- llm_config("llamacpp", "smollm2-360m")
+  llm_local_start("smollm2-360m", threads = 2)
   llm_choice_probs(cfg, c(" Paris", " Lyon"), prompt = "The capital of France is")
   llm_local_stop()
 }

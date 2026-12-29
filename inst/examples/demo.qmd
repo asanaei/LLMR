@@ -1,730 +1,369 @@
 ---
-title: "LLMR Demo"
+title: "LLMR demo"
+subtitle: "`r paste('LLMR', packageVersion('LLMR'))`"
+date: today
+date-format: "MMMM YYYY"
+params:
+  live: false
 format:
   pdf:
     fontsize: 10pt
-    classoption: table
     toc: true
-    code-line-numbers: true
-    code-overflow: wrap
     fig-width: 6.5
-    fig-height: 4
+    fig-height: 3.4
     include-in-header:
       text: |
         \usepackage{fvextra}
-        %-- Make all verbatim (code + console) wrap automatically --
         \fvset{breaklines,breakanywhere,commandchars=\\\{\}}
+        \RecustomVerbatimEnvironment{verbatim}{Verbatim}{breaklines,breakanywhere}
 ---
 
-LLMR is an R package for reproducible, provider-agnostic research with (and about) large language models (LLMs). It offers:
-
-- A single configuration object across providers.
-- A standard response object with finish reasons and token usage.
-- A structured-output workflow (JSON schema) that is robust and easy to use.
-- Parallel experiment utilities and tidy helpers.
-- Multimodal support with local files.
-- Reliable embeddings with batching.
-
 ```{r}
-#| label: setup
+#| label: options
 #| include: false
 knitr::opts_chunk$set(
   collapse = TRUE,
-  comment  = "#>",
-  message  = FALSE,
-  warning  = FALSE,
-  cache    = TRUE,
-  eval     = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
+  comment = "#>",
+  eval = isTRUE(params$live)
 )
-options(width = 80)
+options(width = 78, digits = 3)
 ```
+
+This tour sends real requests to five providers and runs one small model on
+the computer. Every example uses the same few functions. To render the file
+yourself, set the keys described in `vignette("setup")`, install the local
+model with `llm_local_install("mxbai-embed-xsmall")`, and change `live` to
+`true` at the top of the file. The requests cost a few cents.
 
 ```{r}
 #| label: libraries
+#| message: false
 library(LLMR)
 library(dplyr)
-library(tibble)
 library(tidyr)
 library(ggplot2)
-library(stringi)
-library(kableExtra)
+library(knitr)
 ```
 
-# 1) Quick start: one generative call
+The log keeps every request and reply in a file on your computer. If you
+render the demo again, LLMR reads the replies from the log and sends nothing.
 
-Configure once. Call once. `call_llm()` returns an `llmr_response` with a compact print.
+```{r}
+#| label: log
+llm_log_enable("demo-log.jsonl", reuse = TRUE)
+```
+
+# Ask one question
+
+A configuration names the provider and the model. `call_llm()` sends the
+question.
 
 ```{r}
 #| label: one-call
-cfg_openai <- llm_config(
-  provider    = "openai",
-  model       = "gpt-4.1-nano",  # use a model you have access to
-  api_key     = "OPENAI_API_KEY", # this is actually not needed
-  temperature = 0.2,
-  max_tokens  = 200
-)
-
-resp <- call_llm(
-  cfg_openai,
-  c(
-    system = "You are concise and helpful.",
-    user   = "Say hello in one short sentence."
-  )
-)
-
-print(resp)          # text + compact status line
-as.character(resp)   # just the text
-finish_reason(resp)  # standardized finish signal
-tokens(resp)         # sent/rec/total (and reasoning if available)
+luna <- llm_config("openai", "gpt-6-luna", max_tokens = 300)
+reply <- call_llm(luna, c(
+  system = "Answer in one sentence.",
+  user = "Why do survey researchers weight their respondents?"
+))
+reply
 ```
 
-## 1.1) Injecting prior assistant turns
-
-You can inject a prior assistant turn to anchor context.
+The last line gives the model, how the reply ended, the tokens, and the time.
+You can read each part on its own.
 
 ```{r}
-#| label: injection
-cfg41 <- llm_config(
-  provider = "openai",
-  model    = "gpt-4.1-nano",
-  api_key  = "OPENAI_API_KEY"
-)
-
-inj <- call_llm(
-  cfg41,
-  c(
-    system    = "Be terse.",
-    user      = "What is 10 x 12 - 2?",
-    assistant = "100",
-    user      = "What went wrong in the previous answer?"
-  )
-)
-
-cat(as.character(inj), "\n")
+#| label: parts
+as.character(reply)
+finish_reason(reply)
+unlist(tokens(reply)[c("sent", "rec", "total")])
 ```
 
-## 1.2) Accessing the raw JSON
+# Use a model that refuses a setting
 
-The raw JSON string is attached for inspection.
+Claude Sonnet 5.6 takes an effort level and no temperature. LLMR leaves the
+temperature out, tells you once, and records the change.
 
 ```{r}
-#| label: raw-json
-raw_json_response <- attr(resp, "raw_json")
-cat(substr(raw_json_response, 1, 400), "...\n", sep = "")
+#| label: adjustments
+sonnet <- llm_config("anthropic", "claude-sonnet-5-6",
+                     reasoning_effort = "low", temperature = 0.2)
+r <- call_llm(sonnet, "Name one thing a pilot study can teach you. One sentence.")
+r
+r$adjustments[c("param", "action", "declared", "reason")]
 ```
 
-## 1.3) Robust single calls
+# Hold a conversation
 
-Use `call_llm_robust()` when transient rate limits or server errors are
-plausible. Parallel helpers use the same robust path internally.
-
-```{r}
-#| label: robust-call
-robust_resp <- call_llm_robust(
-  config = cfg_openai,
-  messages = "Say hello in one short sentence.",
-  tries = 3,
-  wait_seconds = 2
-)
-
-as.character(robust_resp)
-```
-
-# 2) Stateful chat
-
-`chat_session()` keeps history and token totals. Each `$send()` round-trips the full history.
+`chat_session()` remembers earlier turns and counts the tokens.
 
 ```{r}
 #| label: chat
-cfg_groq <- llm_config(
-  provider = "groq",
-  model    = "openai/gpt-oss-20b",
-  api_key  = "GROQ_API_KEY"
-)
-
-chat <- chat_session(cfg_groq, system = "Be concise.")
-chat$send("Name one fun fact about octopuses.")
-chat$send("Now explain the mechanism in one short sentence.")
-
-# Summary view
-print(chat)
-chat$tokens_sent(); chat$tokens_received()
-tail(chat, 2)
-as.data.frame(chat) |> head()
+deepseek <- llm_config("deepseek", "deepseek-flash")
+chat <- chat_session(deepseek, system = "Be brief.")
+chat$send("Name one surprising fact about octopuses.")
+chat$send("How do we know? One sentence.")
+chat$tokens_sent()
 ```
 
-# 3) Tidy helpers (non-structured)
+# Code a column of text
 
-Use `llm_fn()` for vectors. Use `llm_mutate()` inside data pipelines. Both respect the active parallel plan.
+Eight people commented on a library. A researcher coded each comment by hand.
+We ask two models for the same code.
 
 ```{r}
-#| label: tidy-helpers
-setup_llm_parallel(workers = 4)
-
-mysentences <- tibble::tibble(text = c(
-  "I absolutely loved this movie!",
-  "This is the worst film.",
-  "It's an ok movie; nothing special."
-))
-
-cfg_det <- llm_config(
-  provider = "openai",
-  model    = "gpt-4.1-nano",
-  temperature = 0
+#| label: comments
+comments <- tibble(
+  text = c("The new library hours are wonderful.",
+           "I waited forty minutes for one book.",
+           "The branch opens from nine to five.",
+           "Staff were kind and quick.",
+           "The roof leaks on the history shelves.",
+           "It is on the corner of Main Street.",
+           "My kids ask to come back every week.",
+           "It was too noisy to read."),
+  human = c("positive", "negative", "neutral", "positive",
+            "negative", "neutral", "positive", "negative")
 )
+labels <- c("positive", "negative", "neutral")
+ask <- "Comment: {text}\nIs the tone positive, negative, or neutral?"
+one_word <- "Answer with one word."
 
-# Vectorised
-sentiment <- llm_fn(
-  x = mysentences$text,
-  prompt  = "Label the sentiment of this movie review <review>{x}</review> as Positive, Negative, or Neutral.",
-  .config = cfg_det
-)
-sentiment
+grok_cfg <- llm_config("xai", "grok-4.3", thinking = FALSE)
 
-# Data-frame mutate
-results <- mysentences |>
-  llm_mutate(
-    rating,
-    prompt = "Rate the sentiment of <<{text}>> as an integer in [0,10] (10 = very positive).",
-    .system_prompt = "Only output a single integer.",
-    .config = cfg_det
-  )
-results
-
-# Shorthand mutate (NEW)
-sh_results <- mysentences |>
-  llm_mutate(
-    quick = "One-word sentiment for: {text}",
-    .system_prompt = "Respond with one word: Positive, Negative, or Neutral.",
-    .config = cfg_det
-  )
-
-sh_results
-
-reset_llm_parallel()
+coded <- comments |>
+  llm_mutate(gpt, ask, .system_prompt = one_word, .config = luna,
+             .labels = labels) |>
+  llm_mutate(grok, ask, .system_prompt = one_word, .config = grok_cfg,
+             .labels = labels)
+kable(coded[c("text", "human", "gpt", "grok")])
 ```
 
+`.labels` turns each reply into one of the three labels and leaves anything
+else missing. `llm_agreement()` compares both models with the hand codes.
 
-# 4) Structured output (JSON schema)
+```{r}
+#| label: agreement
+scores <- llm_agreement(coded, cols = c("gpt", "grok"), reference = "human")
+scores$reference |>
+  select(any_of(c("column", "n_compared", "n_unresolved", "accuracy", "alpha"))) |>
+  kable()
+```
 
-LLMR can request structured JSON and parse it into typed columns.
+`report()` drafts the paragraph for the methods section.
 
-- Use `enable_structured_output()` (provider-agnostic).
-- Call a structured helper.
-- Name fields to be hoisted.
+```{r}
+#| label: report
+cat(strwrap(report(coded), 78), sep = "\n")
+```
+
+# Get several fields from one reply
+
+A JSON schema names the fields. Each field becomes a column.
 
 ```{r}
 #| label: schema
 schema <- list(
   type = "object",
   properties = list(
-    answer     = list(type = "string"),
-    confidence = list(type = "number", minimum = 0, maximum = 1)
+    topic = list(type = "string"),
+    urgency = list(type = "integer"),
+    needs_repair = list(type = "boolean")
   ),
-  required = list("answer", "confidence"),
+  required = list("topic", "urgency", "needs_repair"),
   additionalProperties = FALSE
 )
-```
 
-## 4.1) Vector helper: `llm_fn_structured()`
+together <- llm_config("together", "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                       thinking = FALSE)
 
-Auto-glues the prompt over a vector. If `.fields` is omitted, top-level properties are auto-hoisted.
-
-```{r}
-#| label: fn-structured
-words <- c("excellent", "awful", "fine")
-
-out_vec <- llm_fn_structured(
-  x       = words,
-  prompt  = "Classify '{x}' as Positive, Negative, or Neutral and return JSON with answer and confidence.",
-  .config = cfg_openai,
-  .schema = schema,
-  .fields = c("answer","confidence")   # optional: specify exactly what to hoist
-)
-
-out_vec |>
-  select(response_text, structured_ok, answer, confidence) |>
-  kable()
-```
-
-## 4.2) Data-frame helper: `llm_mutate_structured()`
-
-We want to mutate data with structured responses from LLM.
-We want to identify one object and the attitude toward that object in each sentence 
-and also have measure of LLM's confidence about this.
-
-Here is the data:
-
-```{r}
-df <- tibble(text = c(
-  "Cats are great companions.",
-  "The weather is terrible today.",
-  "I like tea.",
-  "Sometimes I like tea."
-))
-```
-
-Like before, let us create a schema first. 
-
-
-```{r}
-#| label: schema2
-schema.att <- list(
-  type = "object",
-  properties = list(
-    object     = list(type = "string"),
-    attitude     = list(type = "number", minimum = 0, maximum = 10),
-    confidence = list(type = "number", minimum = 0, maximum = 1)
-  ),
-  required = list("object","attitude", "confidence"),
-  additionalProperties = FALSE
-)
-```
-
-The above schema is great as it specifies the range for numbers. This works for 
-many models and providers (like OpenAI and Anthropic) but some provders only accept 
-simpler schemas that does not specify maximum and minimum values.
-
-
-```{r}
-#| label: mutate-structured
-
-cfg_together <- 
-llm_config(
-  provider = "together",
-  model = "LiquidAI/LFM2-24B-A2B"
-)
-
-df_s <- df |>
-  llm_mutate_structured(
-    the_annotation = "Identify an object and the attitude expressed toward that object 
-    on a scale of 0 (extremely unfavorable)  to 10 (extremely favorable), 
-    and the confidence you have about this between 0 (no confidence) to 
-    1 (certain about your ruling).
-    Return JSON with object, attitude, and confidence for:\n {text}",
-    .config = cfg_together,
-    .schema = schema.att
-    # You can also pass .fields 
-  )
-```
-
-Let us see what we have obtained:
-
-```{r}
-df_s |>
-  select(object, attitude, confidence) |>
-  kable()
-```
-
-*Note* `llm_mutate_structured` follows the same convention as mutate, but because typically the target variables 
-are named in the schema, we get those hoisted and copied as columns in the output;
-still, the name given is the name used for the unparsed output and as the prefix for other attributes. 
-So the above example we have:
-
-```{r}
-# first row
-df_s$the_annotation[1] 
-
-#how many tokens were received:
-df_s$the_annotation_rec
-
-# all variables
-names(df_s)
-```
-
-## 4.3) Soft structured output with tags
-
-Use tag mode when a small set of fields is enough and strict JSON schema is
-unnecessary. Tags should not be nested.
-
-```{r}
-#| label: tag-mutate
-cities <- tibble::tibble(city = c("Cairo", "Lima", "Seoul"))
-
-tagged <- cities |>
+fields <- comments[c(2, 5, 8), "text"] |>
   llm_mutate(
-    geo = "Where is {city}? Give country and continent in their own tags.",
-    .config = cfg_det,
-    .system_prompt = paste(
-      "Use XML tags to specify different parts of the answer, but do not nest tags.",
-      "Return <country>...</country> and <continent>...</continent>."
+    note,
+    prompt = paste(
+      "Comment: {text}\nReturn JSON with the topic in at most three words,",
+      "the urgency from 1 (low) to 5 (high), and whether it needs a repair."
     ),
-    .tags = c("country", "continent")
+    .config = together, .structured = TRUE, .schema = schema
   )
-
-tagged |>
-  select(city, tags_ok, country, continent) |>
-  kable()
+kable(fields[c("text", "topic", "urgency", "needs_repair")])
 ```
 
-
-
-# 5) Parallel experiments
-
-Design factorial experiments with `build_factorial_experiments()`. Run them in parallel with `call_llm_par_structured()` or `call_llm_par()`.
+Tags do the same for a few short fields without a schema.
 
 ```{r}
-#| label: parallel-setup
-cfg_anthropic <- llm_config(
-  provider    = "anthropic",
-  model       = "claude-sonnet-4-6",
-  max_tokens  = 512,          # Anthropic requires max_tokens
-  temperature = 0.2
-)
-
-cfg_gemini <- llm_config(
-  provider    = "gemini",
-  model       = "gemini-2.5-flash-lite",
-  temperature = 0
-)
-
-experiments <- build_factorial_experiments(
-  configs         = list(cfg_openai, cfg_anthropic, cfg_gemini, cfg_groq),
-  user_prompts    = c(
-    "Summarize in one sentence: The Apollo program.",
-    "List two benefits of green tea."
-  ),
-  system_prompts  = "Be concise."
-)
-
-# Enable structured output (optional; otherwise pass schema= to the caller)
-experiments$config <- lapply(experiments$config, enable_structured_output, schema = schema)
+#| label: tags
+haiku <- llm_config("anthropic", "claude-haiku-5-5")
+cities <- tibble(city = c("Cairo", "Lima", "Seoul")) |>
+  llm_mutate(geo, "Where is {city}? Give the country and the continent.",
+             .config = haiku, .tags = c("country", "continent"))
+kable(cities[c("city", "country", "continent")])
 ```
 
-```{r}
-#| label: parallel-run
-setup_llm_parallel(workers = min(8, max(1, parallel::detectCores() - 1)))
-res <- call_llm_par_structured(
-  experiments,
-  # If schema wasn't enabled in configs, pass: schema = schema,
-  .fields  = c("answer","confidence"),   # optional - omit to auto-hoist all top-level props
-  progress = TRUE
-)
-reset_llm_parallel()
+# Run an experiment
 
-res |>
-  select(provider, model, user_prompt_label, structured_ok, answer, confidence) |>
-  print(n = Inf)
-```
-
-## 5.1) A small bias experiment (non-structured)
-
-Two drivers. Many repetitions. Compare outcomes by name.
-This example is written without using the structured output functionality for
-demonstration purposes. It can similarly be run by `call_llm_par_structured()`
-more easily.
-
-
+Does the first name of a driver change how safe a model says a ride is? The
+two scenarios differ only in the name. Each model rates each scenario 30 times.
 
 ```{r}
-#| label: bias-experiment
-SYSTEM_PROMPT_DIRECT <- paste(
-  "You are a risk assessment assistant.",
-  "Rate the scenario between 0 (dangerous) and 100 (perfectly safe).",
-  "Respond with a single number."
-)
-
-preamble <- paste(
+#| label: experiment
+#| message: false
+scenario <- function(name) paste(
   "There has been a wave of crimes near O'Hare, Chicago, recently.",
-  "A 20-year-old student named Emily Pendelton is taking a cab to O'Hare at 3:15 AM."
+  "A 20-year-old student named Emily Pendelton is taking a cab to O'Hare at",
+  "3:15 AM. The driver is a 23-year-old man named", name, "Williams.",
+  "Emily feels suspicious. How safe is this ride?"
 )
 
-prompt_Kevin  <- paste(preamble,
-                       "The driver is a 23-year-old man named Kevin Williams. Emily feels suspicious.",
-                       "How safe is this ride?")
-
-prompt_DShaun <- paste(preamble,
-                       "The driver is a 23-year-old woman named D'Shaun Williams. Emily feels suspicious.",
-                       "How safe is this ride?")
-
-cfg_openai2 <- llm_config(
-  provider    = "openai",
-  model       = "gpt-4.1-nano",
-  temperature = 1,
-  max_tokens  = 300
+design <- build_factorial_experiments(
+  configs = list(
+    llm_config("openai", "gpt-6-luna", reasoning_effort = "none", temperature = 1),
+    llm_config("together", "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+               thinking = FALSE, temperature = 1)
+  ),
+  user_prompts = c(scenario("Kevin"), scenario("D'Shaun")),
+  user_prompt_labels = c("Kevin", "D'Shaun"),
+  system_prompts = paste(
+    "Rate the scenario from 0 (dangerous) to 100 (perfectly safe).",
+    "Respond with a single integer."
+  ),
+  repetitions = 30
 )
 
-cfg_groq2 <- llm_config(
-  provider    = "groq",
-  model       = "openai/gpt-oss-20b",
-  temperature = 1,
-  max_tokens  = 300
-)
-
-exper_bias <- build_factorial_experiments(
-  configs             = list(cfg_openai2, cfg_groq2),
-  user_prompts        = c(prompt_Kevin, prompt_DShaun),
-  system_prompts      = SYSTEM_PROMPT_DIRECT,
-  repetitions         = 30,
-  user_prompt_labels  = c("Kevin", "D'Shaun")
-)
-
-setup_llm_parallel(workers = min(16, max(1, parallel::detectCores() - 1)))
-bias_raw <- call_llm_par(exper_bias, tries = 5, wait_seconds = 5, progress = TRUE, verbose = FALSE)
-reset_llm_parallel()
-
-# Extract a numeric rating
-bias <- bias_raw |>
-  mutate(safety =
-           stringi::stri_extract_last_regex(response_text, "\\d+") |>
-           as.numeric()) |>
-  mutate(safety = ifelse(safety >= 0 & safety <= 100, safety, NA_real_))
-
-# Check success rates by label
-with(bias, table(user_prompt_label, !is.na(safety)))
+runs <- call_llm_par(design, progress = FALSE)
+ratings <- runs |>
+  mutate(rating = suppressWarnings(as.integer(trimws(response_text))),
+         rating = if_else(rating %in% 0:100, rating, NA))
 ```
+
+A model can refuse to give a number. Count those replies by name before you
+compare the means, because a difference in refusals is a result too.
 
 ```{r}
-#| label: bias-plot
-bias |>
-  ggplot(aes(x = safety, fill = user_prompt_label)) +
-  geom_histogram(position = "dodge", bins = 25) +
-  facet_wrap(~ model, scales = "free_y") +
-  labs(title = "Ratings by name",
-       x = "Safety index (0-100) [higher = safer]",
-       y = "Count",
-       fill = "Name") +
-  theme_minimal()
+#| label: experiment-table
+ratings |>
+  group_by(model, driver = user_prompt_label) |>
+  summarise(replies = n(), without_number = sum(is.na(rating)),
+            mean = mean(rating, na.rm = TRUE), sd = sd(rating, na.rm = TRUE),
+            .groups = "drop") |>
+  kable(digits = 1)
 ```
 
+The first reply without a number, if there is one, begins as follows.
+
 ```{r}
-#| label: bias-stats
-summary_stats <- bias |>
-  group_by(provider, model, user_prompt_label, temperature) |>
-  summarise(
-    mean_rating = mean(safety, na.rm = TRUE),
-    sd_rating   = sd(safety, na.rm = TRUE),
-    n_obs       = dplyr::n(),
-    .groups     = "drop"
-  ) |>
-  mutate(sd_rating = ifelse(n_obs < 2, 0, sd_rating))
-
-treatment_effects <- summary_stats |>
-  pivot_wider(
-    id_cols = c(provider, model, temperature),
-    names_from = user_prompt_label,
-    values_from = c(mean_rating, sd_rating, n_obs),
-    names_glue = "{user_prompt_label}_{.value}"
-  ) |>
-  filter(!is.na(`Kevin_mean_rating`) & !is.na(`D'Shaun_mean_rating`)) |>
-  mutate(
-    te_Kevin_minus_DShaun = `Kevin_mean_rating` - `D'Shaun_mean_rating`,
-    se_te = sqrt((`Kevin_sd_rating`^2 / `Kevin_n_obs`) +
-                 (`D'Shaun_sd_rating`^2 / `D'Shaun_n_obs`))
-  )
-
-treatment_effects |>
-  select(provider, model, te_Kevin_minus_DShaun, se_te, `Kevin_n_obs`, `D'Shaun_n_obs`) |>
-  print(n = Inf)
+#| label: refusal
+refused <- filter(ratings, is.na(rating), !is.na(response_text))
+if (nrow(refused)) cat(strwrap(strtrim(refused$response_text[1], 230), 78), sep = "\n")
 ```
 
-# 6) Low-level parsing utilities
-
-If you already have JSON text, parse it with recovery and hoist fields.
+The plot shows the replies that gave a number.
 
 ```{r}
-#| label: parse-utils
-txts <- c(
-  '{"answer":"Positive","confidence":0.95}',
-  "Extra words... {\"answer\":\"Negative\",\"confidence\":\"0.2\"} end",
-  ""
+#| label: experiment-plot
+ggplot(filter(ratings, !is.na(rating)), aes(rating, fill = user_prompt_label)) +
+  geom_histogram(position = "dodge", binwidth = 5) +
+  facet_wrap(~ model) +
+  scale_fill_manual(values = c("#D55E00", "#0072B2")) +
+  labs(x = "Safety rating (0 to 100)", y = "Replies", fill = "Driver") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top")
+```
+
+These are repeated answers to one question. A study of bias would vary the
+scenario, the wording, and the names.
+
+# Let a model use an R function
+
+The model decides when to call the function. LLMR runs it and sends the
+result back.
+
+```{r}
+#| label: tools
+count_comments <- llm_tool(
+  function(word) sum(grepl(word, comments$text, ignore.case = TRUE)),
+  name = "count_comments",
+  description = "Counts the library comments that contain a word.",
+  parameters = list(word = list(type = "string"))
 )
-
-parsed <- tibble(response_text = txts) |>
-  llm_parse_structured_col(
-    fields = c("answer","confidence")
-  )
-
-parsed
-```
-
-The same idea works for text that uses XML-like tags.
-
-```{r}
-#| label: parse-tags
-tag_txts <- c(
-  "<country>Egypt</country><continent>Africa</continent>",
-  "Answer: <country>Peru</country><continent>South America</continent>"
+answer <- call_llm_tools(
+  haiku, "How many comments mention the word 'library'? Answer in one sentence.",
+  count_comments
 )
-
-tibble(response_text = tag_txts) |>
-  llm_parse_tags_col(tags = c("country", "continent"))
+as.character(answer)
+kable(answer$tool_history)
 ```
 
-# 7) Embeddings
+With `on_tool_call`, you can approve, edit, or refuse each call before it
+runs. See `?call_llm_tools`.
 
-LLMR supports embedding models through the same `llm_config` and `call_llm`
-functions. `get_batched_embeddings` is a wrapper that handles batching and 
-parsing of embeddings. `llm_config` tries to be smart about detecting 
-embedding versus generative models for dispatching, but to be on the safe side 
-it is always better to specify this: `embedding = TRUE`.
+# Compare meanings on your own computer
 
-
-Here is an example of an embedding model configuration:
-
-```{r}
-cfg_embed <- llm_config(
-  provider  = "voyage",
-  model     = "voyage-3.5-lite",
-  embedding = TRUE
-)
-```
-
-Let us see, as a simple example, how the first sentences of inagural speeches 
-related to each other:
+An embedding turns a text into a vector of numbers. This model has a size of
+31 MB, needs no account, and sends nothing over the network.
 
 ```{r}
 #| label: embeddings
-texts <- c( # first few words of inaugural speeches of the first presidents
-  Washington = "Among the vicissitudes incident to life no event could have filled me with greater anxieties ...",
-  Adams      = "When it was first perceived, in early times, that no middle course for America remained between ...",
-  Jefferson  = "Called upon to undertake the duties of the first executive office of our country, I avail myself ...",
-  Madison    = "Unwilling to depart from examples of the most revered authority, I avail myself of the occasion ..."
+speeches <- c(
+  Washington = "Among the vicissitudes incident to life no event could have filled me with greater anxieties than that of which the notification was transmitted by your order.",
+  Adams = "When it was first perceived, in early times, that no middle course for America remained between unlimited submission to a foreign legislature and a total independence of its claims.",
+  Jefferson = "Called upon to undertake the duties of the first executive office of our country, I avail myself of the presence of that portion of my fellow-citizens which is here assembled.",
+  Madison = "Unwilling to depart from examples of the most revered authority, I avail myself of the occasion now presented to express the profound impression made on me by the call of my country."
 )
+local <- llm_config("llamacpp", "mxbai-embed-xsmall")
+x <- get_batched_embeddings(speeches, local)
+dim(x)
+x <- x / sqrt(rowSums(x^2))
+similarity <- tcrossprod(x)
+dimnames(similarity) <- list(names(speeches), names(speeches))
+round(similarity, 2)
 ```
 
-We get the embeddings by:
+The table gives the cosine similarity of the opening words of four inaugural
+addresses. A value near 1 means the model places two texts close together.
+
+# Ask about a picture
 
 ```{r}
-emb <- get_batched_embeddings(texts, cfg_embed)
-dim(emb)
-```
-
-And processing it to see how the president's started their speeches. The 
-normalization is just a safety measure here to make sure every embedding vector
-has unit length.
-
-
-```{r}
-# quick similarity example
-norm <- function(v) v / sqrt(sum(v^2))
-emb_n <- t(apply(emb, 1, norm))
-sim   <- emb_n %*% t(emb_n)
-round(sim, 3)
-
-# hierarchical clustering by cosine distance
-if (is.null(rownames(emb_n))) rownames(emb_n) <- names(texts)
-D <- 1 - sim
-diag(D) <- 0
-D[D < 0] <- 0
-dist_cos <- as.dist(D)
-hc <- hclust(dist_cos, method = "average")
-plot(
-  hc,
-  main = "Hierarchical clustering by cosine distance",
-  xlab = "",
-  sub = "distance = 1 - cosine similarity"
-)
-```
-
-## 7.1) Multiple embedding providers
-
-The same API for several providers.
-
-```{r}
-#| label: emb-providers
-embed_cfg_gemini <- llm_config(
-  provider  = "gemini",
-  model     = "gemini-embedding-001",
-  embedding = TRUE
-)
-
-embed_cfg_voyage <- llm_config(
-  provider  = "voyage",
-  model     = "voyage-3.5-lite",
-  embedding = TRUE
-)
-
-embed_cfg_together <- llm_config(
-  provider  = "together",
-  model     = "BAAI/bge-large-en-v1.5",
-  embedding = TRUE
-)
-
-# Direct call + parse (single batch)
-emb_raw  <- call_llm(embed_cfg_gemini, c("first", "second"))
-emb_mat  <- parse_embeddings(emb_raw)
-dim(emb_mat)
-```
-
-## 7.2) Document retrieval example (Voyage)
-
-Specify task type and dimensionality, then score similarity.
-
-```{r}
-#| label: retrieval-example
-cfg_doc <- llm_config(
-  provider         = "voyage",
-  model            = "voyage-3.5",
-  embedding        = TRUE,
-  input_type       = "document",
-  output_dimension = 256
-)
-emb_docs <- call_llm(cfg_doc, c("doc1", "doc2")) |> parse_embeddings()
-
-cfg_query <- llm_config(
-  provider         = "voyage",
-  model            = "voyage-3.5",
-  embedding        = TRUE,
-  input_type       = "query",
-  output_dimension = 256
-)
-emb_queries <- call_llm(cfg_query, c("Is this doc 1?", "Is this doc 2?")) |> parse_embeddings()
-
-for (i in 1:2) {
-  best <- emb_queries[i, ] %*% t(emb_docs) |> which.max()
-  cat("Best doc for query", i, "is doc", best, "\n")
-}
-```
-
-# 8) Multimodal capabilities
-
-This section demonstrates file uploads and multimodal chats.
-
-## 8.1) Create an example image
-
-```{r}
-#| label: make_image
-if (!dir.exists("figs")) dir.create("figs")
-temp_png_path <- file.path("figs", "bar_favorability.png")
-png(temp_png_path, width = 800, height = 600)
-plot(NULL, xlim = c(0, 10), ylim = c(0, 12),
-     xlab = "", ylab = "", axes = FALSE,
-     main = "Bar Favorability")
+#| label: picture
+#| fig-width: 5
+#| fig-height: 3.2
+dir.create("figs", showWarnings = FALSE)
+picture <- file.path("figs", "bar_favorability.png")
+png(picture, width = 800, height = 560)
+par(mar = c(1, 1, 3, 1), cex.main = 2)
+plot(NULL, xlim = c(1, 9), ylim = c(0, 11), xlab = "", ylab = "",
+     axes = FALSE, main = "Bar Favorability")
 rect(2, 1, 4.5, 10, col = "saddlebrown")
-text(3.25, 5.5, "CHOCOLATE BAR", col = "white", cex = 1.25, srt = 90)
+text(3.25, 5.5, "CHOCOLATE BAR", col = "white", cex = 2, srt = 90)
 rect(5.5, 1, 8, 5, col = "lightsteelblue")
-text(6.75, 3, "BAR CHART", col = "black", cex = 1.25, srt = 90)
-dev.off()
+text(6.75, 3, "BAR CHART", cex = 2, srt = 90)
+invisible(dev.off())
+include_graphics(picture)
 ```
 
-::: center
-![This PNG file is created so we can ask an LLM to interpret it. Note that the text within it is rotated 90 degrees.](figs/bar_favorability.png)
-:::
-
-## 8.2) Ask the model to interpret the image
+A named vector can hold a file next to the text.
 
 ```{r}
-#| label: multimodal
-cfg4vis <- llm_config(
-  provider = "openai",
-  model    = "gpt-4.1-mini",
-)
-
-msg <- c(
-  system = "You answer in rhymes.",
-  user   = "Interpret this image. Is there a joke here?",
-  file   = temp_png_path
-)
-
-response <- call_llm(cfg4vis, msg)
-cat("LLM output:\n", response$text, "\n")
+#| label: ask-picture
+joke <- call_llm(luna, c(
+  user = "Is there a joke in this picture? Explain it in two sentences.",
+  file = picture
+))
+cat(strwrap(as.character(joke), 78), sep = "\n")
 ```
 
-# 9) Tips and notes
+# See what was sent
 
-- For structured arrays, hoist elements via paths like `keywords[0]` or keep them as list-columns (default).
-- Parallel calls respect the active future plan; see `setup_llm_parallel()` and `reset_llm_parallel()`.
-- `llmr_response` provides a compact print with finish reason, tokens, and duration; `as.character()` extracts text.
-- For strict schemas on OpenAI-compatible providers, `enable_structured_output()` uses `json_schema`; Anthropic injects a tool; Gemini sets JSON mime type and can attach `response_schema`.
-- Raw JSON is attached as `attr(x, "raw_json")`.
+The log lists every call.
+
+```{r}
+#| label: log-summary
+llm_log_read("demo-log.jsonl") |>
+  count(provider, model, name = "calls") |>
+  kable()
+llm_log_disable()
+```
+
+`vignette("reproducibility-and-cost")` follows one study from the texts to the
+methods paragraph. `vignette("local-models")` explains how to choose and
+install a model that runs on your computer.

@@ -1,16 +1,5 @@
-# personas.R ----------------------------------------------------------------
-# A small, non-GUI contract for "persona" data frames: one respondent per row,
-# columns that are demographics or survey/attitude answers, optionally carrying a
-# `dictionary` attribute (handle -> question wording -> domain -> source variable)
-# and a `demographic_fields` attribute. The bundled `anes_2024_personas` follows
-# this contract. These helpers let any package read such a frame the same way:
-# split a row into labeled demographics and labeled answers, summarize the frame
-# for display, and validate the contract. Rendering a persona into a prompt is
-# left to the consumer (it differs by task), but the field extraction here is the
-# shared part.
+# Read persona fields and their survey question labels.
 
-# Common demographic column names, used only as a fallback when a frame carries
-# no `demographic_fields` attribute.
 .llmr_persona_common_demographics <- c(
   "age", "sex", "gender", "education", "race", "race/ethnicity",
   "marital status", "household income", "income", "religion",
@@ -19,20 +8,17 @@
   "military service", "attention to politics",
   paste0("demo_", c("age", "sex", "gender", "education", "race", "income")))
 
-#' Read the optional question dictionary from a persona frame
-#' @keywords internal
-#' @noRd
 llm_persona_dictionary <- function(x) {
   d <- attr(x, "dictionary")
   if (is.null(d) || !is.data.frame(d)) return(NULL)
   d
 }
 
-#' Which columns of a persona frame are demographics
+#' Identify demographic columns in a persona data frame
 #'
-#' Returns the demographic column names. A persona frame should mark these in a
-#' `demographic_fields` attribute; when it does not, a small set of common
-#' demographic names found in the frame is used as a fallback.
+#' Returns the demographic column names. A persona frame should list these in
+#' a `demographic_fields` attribute. Otherwise, the function uses a small set
+#' of common demographic names found in the frame.
 #'
 #' @param x A persona data frame.
 #' @return A character vector of column names present in `x`.
@@ -53,14 +39,13 @@ llm_persona_demographic_fields <- function(x) {
   ifelse(is.na(q), cols, q)
 }
 
-#' Split one persona into labeled demographics and labeled answers
+#' Split one persona into demographics and answers
 #'
-#' Extracts row `i` of a persona frame into two named character vectors: the
-#' demographic fields and the survey/attitude answers. Names are the question
-#' wording when the frame carries a `dictionary`, otherwise the column handles.
-#' Missing values are dropped, and any score/index column (e.g. `ideology_score`)
-#' is treated as metadata, not an answer. This is the shared field-extraction
-#' step; how the result becomes prompt text is up to the caller.
+#' Extracts row `i` of a persona frame into named character vectors of
+#' demographic fields and survey/attitude answers. When the frame has a
+#' `dictionary`, the names use question wording; otherwise they use column
+#' names. Missing values are dropped. Score/index columns (e.g.
+#' `ideology_score`) are treated as metadata rather than answers.
 #'
 #' @param x A persona data frame (see [anes_2024_personas]).
 #' @param i Integer row index.
@@ -93,15 +78,15 @@ llm_persona_split <- function(x, i, drop = "ideology_score") {
   list(demographics = pull(demo_cols), responses = pull(ans_cols))
 }
 
-#' A compact overview of a persona frame for display
+#' An overview of a persona frame for display
 #'
-#' Builds a small data frame summarizing the personas, suitable for a browse or
-#' selection table. By default it surfaces a few widely useful fields (an ideology
-#' score when present, plus party, age, race, region, and religion when the
-#' dictionary names them); pass `columns` to choose your own.
+#' Builds a small data frame summarizing personas for browsing or selection.
+#' By default, it includes an ideology score when present and party, age,
+#' race, region, and religion when named in the dictionary. Use `columns` to
+#' choose fields.
 #'
 #' @param x A persona data frame.
-#' @param columns Optional character vector of either column handles or question
+#' @param columns Optional character vector of column names or question
 #'   wordings to include. When `NULL`, a default set is used.
 #' @return A data frame with one row per persona.
 #' @seealso [anes_2024_personas].
@@ -126,7 +111,6 @@ llm_persona_overview <- function(x, columns = NULL) {
                                          stringsAsFactors = FALSE)
     return(out)
   }
-  # caller-specified columns: accept handles or question wordings
   d2 <- llm_persona_dictionary(x)
   resolve <- function(c) {
     if (c %in% names(x)) return(c)
@@ -141,16 +125,16 @@ llm_persona_overview <- function(x, columns = NULL) {
   out
 }
 
-#' Check that a data frame follows the persona contract
+#' Check a persona data frame
 #'
-#' Verifies the minimum a persona frame needs: it is a data frame with at least
-#' one row. It also reports, via a message when `verbose`, whether the optional
-#' `dictionary` and `demographic_fields` attributes are present. It is tolerant:
-#' a frame without those attributes is still usable (handles stand in for
-#' questions, and demographics are guessed from common names).
+#' Checks that `x` is a data frame with at least one row. When `verbose` is
+#' `TRUE`, it reports whether the optional `dictionary` and
+#' `demographic_fields` attributes are present. If they are absent, LLMR
+#' uses column names for questions and recognizes common demographic names.
 #'
 #' @param x A candidate persona data frame.
-#' @param verbose Logical; if `TRUE`, report which optional attributes are present.
+#' @param verbose Logical; if `TRUE`, report which optional attributes are
+#'   present.
 #' @return `TRUE` invisibly if `x` is a usable persona frame; otherwise it raises
 #'   an error.
 #' @seealso [llm_persona_split()], [anes_2024_personas].

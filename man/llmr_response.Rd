@@ -34,10 +34,10 @@ values are \code{NA}, meaning the provider did not report the count.
 
 Providers count reasoning differently. OpenAI-compatible providers include
 reasoning tokens in \code{rec} (their \code{completion_tokens}). Gemini's \code{rec} is
-the visible output only (\code{candidatesTokenCount}, zero when Gemini omits
-it), while its \code{total} (\code{totalTokenCount}) includes the thoughts; for
-Gemini, \code{sent} also includes tool-use prompt tokens. Where a provider
-reports them separately, \code{reasoning} holds the reasoning or thought tokens.
+the visible output only (\code{candidatesTokenCount}). LLMR counts an omitted
+output as zero when Gemini reports the input and total. Gemini's total
+includes thinking. Its input includes tool tokens. \code{reasoning} holds
+reasoning or thought tokens when the provider reports them separately.
 
 \code{cached} counts prompt tokens the provider read from its cache (cheaper
 than fresh input tokens); it is \code{NA} for providers that do not report
@@ -47,52 +47,49 @@ providers' \code{sent} includes them.
 \code{TRUE} if truncated, otherwise \code{FALSE}.
 }
 \description{
-A lightweight S3 container for \strong{generative} model calls. It standardizes
-finish reasons and token usage across providers and keeps the raw response
-for advanced users.
+\code{\link[=call_llm]{call_llm()}} returns an \code{llmr_response} for a chat request.
 
 Returns the standardized finish reason for an \code{llmr_response}.
 
 Returns a list with token counts for an \code{llmr_response}.
 
-Convenience check for truncation due to token limits.
+Checks whether a token limit truncated the response.
 }
 \details{
 \subsection{Fields}{
 \itemize{
-\item \code{text}: character scalar. Assistant reply.
-\item \code{provider}: character. Provider id (e.g., \code{"openai"}, \code{"gemini"}).
-\item \code{model}: character. Model id as requested in the config.
-\item \code{model_version}: character. The model identifier the server reports having
-served (e.g., a dated snapshot). Useful for reproducibility records; \code{NA}
-when the provider does not echo it.
-\item \code{finish_reason}: one of \code{"stop"}, \code{"length"}, \code{"filter"}, \code{"tool"}, \code{"other"}.
-\item \code{usage}: list with integers \code{sent}, \code{rec}, \code{total}, \code{reasoning}, and
-\code{cached} (tokens read from the provider's prompt cache; \code{NA} when not
-reported).
-\item \code{thinking}: character. Reasoning text when the provider returns it
-separately (e.g., Anthropic thinking blocks, Gemini thought parts,
-DeepSeek \code{reasoning_content}); \code{NA} otherwise.
-\item \code{response_id}: provider's response identifier if present.
-\item \code{duration_s}: numeric seconds from request to parse.
-\item \code{raw}: parsed provider JSON (list).
-\item \code{raw_json}: raw JSON string.
-\item \code{messages}, \code{tool_history}, \code{tool_loop}: tool-loop provenance present on
-responses returned by \code{\link[=call_llm_tools]{call_llm_tools()}}; respectively, the full
-conversation, executed-call table, and aggregate loop usage.
+\item \code{text} holds the answer or \code{NA} if no text was available.
+\item \code{provider} and \code{model} identify the service and model you requested.
+\item \code{model_version} gives the model ID the server returned. LLMR falls
+back to the server fingerprint if available, then to \code{NA}.
+\item Replies from a local server that LLMR starts record the model file hash
+in \code{model_sha256} and the llama.cpp build in \code{runtime_build}. The
+\code{device} field identifies the processor or GPU. See \code{\link[=llm_local_start]{llm_local_start()}}.
+\item \code{finish_reason} is \code{"stop"}, \code{"length"}, \code{"filter"}, \code{"tool"} or
+\code{"other"} on a completed call.
+\item \code{usage} lists \code{sent}, \code{rec}, \code{total}, \code{reasoning} and \code{cached} token
+counts. A missing count is \code{NA}.
+\item \code{thinking} holds reasoning text when the provider returns it
+separately and LLMR recognizes it. Otherwise it is \code{NA}.
+\item \code{response_id} holds the provider's reply ID when available.
+\item \code{duration_s} gives elapsed seconds until the reply arrives.
+\item \code{ts} records when the reply arrived as a POSIXct time.
+\item \code{reused} is \code{TRUE} on replies read from a log and absent on live
+replies. Use \code{isTRUE(x$reused)}. Reused replies keep the original
+time and token counts. See \code{\link[=llm_log_enable]{llm_log_enable()}}.
+\item \code{adjustments} lists request changes in a tibble. Each row gives the
+parameter (\code{param}), the \code{action} (dropped, added, renamed, or routed),
+the \code{declared} and \code{sent} values, and the \code{reason}. For a rename, \code{sent}
+gives the field name. A request sent as declared has zero rows.
+The field is \code{NULL} if LLMR did not track request changes, for example
+when a provider method is called directly instead of through \code{\link[=call_llm]{call_llm()}}.
+\item \code{raw} holds the parsed reply and \code{raw_json} the original JSON.
+A stream may keep only the last event and set \code{raw_json} to \code{NA}.
+\item \code{\link[=call_llm_tools]{call_llm_tools()}} adds \code{messages}, \code{tool_history} and \code{tool_loop}.
 }
-}
 
-\subsection{Printing}{
-
-\code{print()} shows the text, then a compact status line with model, finish reason,
-token counts, and a terse hint if truncated or filtered.
-}
-
-\subsection{Coercion}{
-
-\code{as.character()} extracts \code{text} so the object remains drop-in for code that
-expects a character return.
+\code{print()} shows the text and a status line with the requested model,
+finish reason, token counts and seconds. \code{as.character()} extracts \code{text}.
 }
 }
 \section{See also}{
@@ -109,7 +106,7 @@ r <- structure(
     provider = "openai",
     model = "demo",
     finish_reason = "stop",
-    usage = list(sent = 12L, rec = 5L, total = 17L, reasoning = NA_integer_),
+    usage = list(sent = 12L, rec = 5L, total = 17L, reasoning = NA_integer_, cached = NA_integer_),
     response_id = "resp_123",
     duration_s = 0.012,
     raw = list(choices = list(list(message = list(content = "Hello!")))),

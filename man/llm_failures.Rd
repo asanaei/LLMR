@@ -13,26 +13,28 @@ llm_failures(x, prefix = NULL, include = c("all", "failed", "truncated"))
 diagnostics to summarize (e.g. \code{"answer"}). Inferred automatically when a
 single diagnostic block is present; required when several are.}
 
-\item{include}{One of \code{"failed"} (hard failures only), \code{"truncated"}
-(length/filter only), or \code{"all"} (default; both).}
+\item{include}{Use \code{"failed"} for rows without a successful call,
+including skipped rows. Use \code{"truncated"} for length limits and
+filters. The default \code{"all"} includes both groups.}
 }
 \value{
-A tibble (zero rows if nothing matched) with: \code{row} (index into \code{x}),
-\code{success}, \code{finish_reason}, \code{status_code}, \code{error_code}, \code{bad_param},
-\code{error_message}, \code{response_id}. Columns absent from \code{x} are filled with
-\code{NA}.
+A tibble with \code{row} (the row index in \code{x}), \code{success},
+\code{finish_reason}, \code{status_code}, \code{error_code}, \code{bad_param},
+\code{error_message}, and \code{response_id}. It has zero rows if nothing matched.
+Columns missing from \code{x} contain \code{NA}.
 }
 \description{
-Returns diagnostic rows for calls whose \code{success} value is not \code{TRUE}
-and, according to \code{include}, replies whose \code{finish_reason} is \code{"length"}
-or \code{"filter"}. Accepts results from \code{\link[=call_llm_par]{call_llm_par()}} and \code{\link[=llm_mutate]{llm_mutate()}}.
+Returns diagnostic rows where \code{success} is not \code{TRUE}, or where
+\code{finish_reason} is \code{"length"} or \code{"filter"}. The \code{include} argument selects
+which rows to return. Accepts results from \code{\link[=call_llm_par]{call_llm_par()}} and
+\code{\link[=llm_mutate]{llm_mutate()}}.
 }
 \details{
 Pass the original \code{\link[=call_llm_par]{call_llm_par()}} result to \code{\link[=llm_par_resume]{llm_par_resume()}} to repeat
-rows whose \code{success} value is not \code{TRUE}. Successful truncated or
-filtered replies are retained. To repeat those requests, pass their
-\code{config} and \code{messages} columns to \code{\link[=call_llm_par]{call_llm_par()}}. A token-limit
-truncation may require a larger \code{max_tokens} value in the configuration.
+rows whose \code{success} value is not \code{TRUE}. Successful truncated or filtered
+replies are retained. To repeat those requests, pass their \code{config} and
+\code{messages} columns to \code{\link[=call_llm_par]{call_llm_par()}}. A token-limit truncation may require
+a larger \code{max_tokens} value in the configuration.
 }
 \examples{
 res <- tibble::tibble(

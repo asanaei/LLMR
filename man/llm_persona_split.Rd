@@ -2,7 +2,7 @@
 % Please edit documentation in R/personas.R
 \name{llm_persona_split}
 \alias{llm_persona_split}
-\title{Split one persona into labeled demographics and labeled answers}
+\title{Split one persona into demographics and answers}
 \usage{
 llm_persona_split(x, i, drop = "ideology_score")
 }
@@ -19,12 +19,11 @@ A list with two named character vectors, \code{demographics} and
 \code{responses}.
 }
 \description{
-Extracts row \code{i} of a persona frame into two named character vectors: the
-demographic fields and the survey/attitude answers. Names are the question
-wording when the frame carries a \code{dictionary}, otherwise the column handles.
-Missing values are dropped, and any score/index column (e.g. \code{ideology_score})
-is treated as metadata, not an answer. This is the shared field-extraction
-step; how the result becomes prompt text is up to the caller.
+Extracts row \code{i} of a persona frame into named character vectors of
+demographic fields and survey/attitude answers. When the frame has a
+\code{dictionary}, the names use question wording; otherwise they use column
+names. Missing values are dropped. Score/index columns (e.g.
+\code{ideology_score}) are treated as metadata rather than answers.
 }
 \examples{
 data(anes_2024_personas, package = "LLMR")

@@ -2,7 +2,7 @@
 % Please edit documentation in R/json_mode.R
 \name{enable_structured_output}
 \alias{enable_structured_output}
-\title{Enable Structured Output (Provider-Agnostic)}
+\title{Request structured output}
 \usage{
 enable_structured_output(
   config,
@@ -12,54 +12,40 @@ enable_structured_output(
 )
 }
 \arguments{
-\item{config}{An \link{llm_config} object.}
+\item{config}{An \code{\link[=llm_config]{llm_config()}} object.}
 
-\item{schema}{A named list representing a JSON Schema.
-If \code{NULL}, OpenAI-compatible providers enforce a JSON object; Gemini switches
-to JSON mime type; Anthropic only injects a tool when a schema is supplied.}
+\item{schema}{A JSON Schema as an R list. With \code{NULL}, LLMR requests
+JSON on compatible services and leaves Anthropic unchanged.}
 
-\item{name}{Character. Schema/tool name for providers requiring one. Default "llmr_schema".}
+\item{name}{The name of the schema or schema tool.}
 
-\item{strict}{Logical. Request strict validation when supported
-(OpenAI-compatible). Strict mode has formal requirements of its own:
-every object must set \code{additionalProperties: false} and list all its
-properties as required. LLMR fills those in automatically where your
-schema leaves them unspecified (your explicit settings are never
-overridden); pass \code{strict = FALSE} to send the schema verbatim.}
+\item{strict}{Set this to \code{FALSE} to skip strict mode on OpenAI-compatible
+services. Strict mode fills in missing \code{additionalProperties} and
+\code{required} fields on objects. A direct \code{json_schema} uses the same rules.}
 }
 \value{
-Modified \code{llm_config}.
+A copy of \code{config} with structured output enabled.
 }
 \description{
-Turn on structured output for a model configuration. Supports OpenAI-compatible
-providers (OpenAI, Groq, Together, x.ai, DeepSeek, Xiaomi, Alibaba (Qwen), Zhipu,
-Moonshot, OpenRouter, Meta), Anthropic, and Gemini.
+Request structured output
 }
-\section{Server-side enforcement by provider}{
+\details{
+OpenAI uses \code{response_format} on Chat Completions and \code{text.format} on
+Responses. Unlisted providers use the OpenAI schema format. On services
+with JSON object mode only, describe the fields in the message and
+validate the reply locally. LLMR adds a sentence asking for JSON when
+JSON object mode requires it and the messages omit the word JSON.
 
-OpenAI, Groq, Together, x.ai, OpenRouter, Meta, and Ollama accept a strict
-\code{json_schema} response format. DeepSeek, Alibaba (Qwen), Zhipu, Moonshot,
-and Xiaomi accept only JSON-object mode; for them the supplied schema drives
-local parsing and validation, so the prompt itself should describe the
-desired fields. Anthropic enforcement runs through a forced tool call;
-Gemini through \code{responseJsonSchema}.
+LLMR sends \code{output_config.format} on Claude Opus and Sonnet from
+version 5.5 and Fable and Mythos from 5.1. Manual thinking on Claude
+4.5 and later also selects this format. LLMR sets \code{additionalProperties}
+to false on each object and rejects recursive schemas. On other Claude
+models such as Haiku 5.5, LLMR requests a schema tool. An explicit
+tool choice takes precedence.
+
+Gemini uses \code{responseJsonSchema} with the JSON media type. Set
+\code{gemini_enable_response_schema = FALSE} to request just the media type.
 }
-
-\section{Gemini}{
-
-A supplied schema is sent as \code{responseJsonSchema} (standard JSON Schema,
-supported by Gemini 2.5+ models) together with the JSON mime type. For an
-older model that rejects it, set \code{gemini_enable_response_schema = FALSE} in
-the config to fall back to JSON-mime-type-only mode (the reply is still
-parsed and can be validated locally).
-}
-
-\section{When to use tags instead}{
-
-For tasks where strict JSON schema is unnecessary or unsupported, consider
-\code{\link[=llm_mutate]{llm_mutate()}} with \code{.tags} or \code{\link[=llm_mutate_tags]{llm_mutate_tags()}} for soft structured output.
-}
-
 \seealso{
 \code{\link[=disable_structured_output]{disable_structured_output()}}, \code{\link[=llm_parse_structured]{llm_parse_structured()}},
 \code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}}, \code{\link[=llm_mutate_structured]{llm_mutate_structured()}},

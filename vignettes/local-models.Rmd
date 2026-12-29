@@ -1,205 +1,203 @@
 ---
-title: "Local models: token probabilities, prefilled replies, and embeddings"
+title: "Run a model on your computer"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Local models: token probabilities, prefilled replies, and embeddings}
+  %\VignetteIndexEntry{Run a model on your computer}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r setup, include = FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true") &&
-    LLMR::llm_local_ready("qwen3-0.6b")
-)
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true") &&
+  LLMR::llm_local_ready("gemma-3-270m")
 ```
 
-Hosted models answer questions; they rarely show how they arrived at an
-answer. A model that runs on one's own computer can show more: the probability
-it assigns to every possible next token, how it continues a reply whose
-beginning someone else wrote, and how probable it finds a sentence it did not
-write. LLMR runs such models through [llama.cpp](https://github.com/ggml-org/llama.cpp),
-a widely used program for running language models on ordinary hardware, and
-makes them available through the same `llm_config()` used for hosted
-providers.
+A model file holds the numbers the model learned from its training
+texts. LLMR downloads files in a format called GGUF. A program called
+[llama.cpp](https://github.com/ggml-org/llama.cpp) reads the file and
+answers requests on your computer. After installation you can work
+offline without an account.
 
-The models involved are small, under one gigabyte, and much weaker than
-current hosted models. They are tools for studying how language models
-behave, not substitutes for the models a study is about.
+## Choose a model
 
-```{r}
+```{r list}
 library(LLMR)
+models <- llm_local_models()
+print(models[c("name", "kind", "base", "size_mb")], n = 15)
 ```
 
-## Installing a model
+Of the fifteen choices, try **gemma-3-270m** (292 MB) for a first
+conversation. A model marked `base = TRUE` continues text and may
+respond poorly to questions. For embeddings of English text, start
+with **mxbai-embed-xsmall** (31 MB). An embedding is a vector of
+numbers you can use to compare texts. For several languages, consider
+`bge-m3` (635 MB).
 
-One call downloads what is needed: the llama.cpp server program for this
-computer and the model file.
+At the R console, run `llm_local_install()` to open the menu or
+give the name directly.
 
-```{r, eval = FALSE}
-llm_local_install("qwen3-0.6b")
+```{r install, eval = FALSE}
+llm_local_install("gemma-3-270m")
+llm_local_install("mxbai-embed-xsmall")
 ```
 
-Before downloading, the function lists each file with its size, source, and
-license, and asks for agreement; a script passes `accept_license = TRUE`
-instead. Every file is pinned to an exact version and checked against its
-sha256, and a second call makes no network request. The files live in
-`llm_local_dir()`; `llm_local_uninstall()` removes them, and
-`llm_local_models()` lists the models available by name.
+LLMR lists the files it needs, including the server program on first
+use (about 13 to 39 MB depending on your system). It shows the source
+and license for each file, the total download size and the destination.
+It asks whether to download the files and accept their licenses. Press
+Enter to decline or type `yes` to agree. LLMR checks each download
+against its expected size and checksum.
 
-```{r}
-llm_local_models()[, c("name", "kind", "size_mb", "license", "installed")]
+You get the same offer if you call a missing model at the console.
+For scripts and knitted documents, install first. Use
+`accept_license = TRUE` only if you agree to the terms.
+
+```{r files, eval = FALSE}
+llm_local_dir()
+llm_local_ready("gemma-3-270m")
 ```
 
-## The model as a provider
+The default folder is R's user cache for LLMR. Set
+`options(llmr.local_dir = "~/my-models")` before installation to
+choose a folder. Use the same setting in later sessions.
 
-An installed model is a provider like any other. The server starts on the
-first call and stops when R exits.
+## Ask a question
 
-```{r}
-cfg <- llm_config("llamacpp", "qwen3-0.6b", temperature = 0, thinking = FALSE)
-call_llm(cfg, "What is the capital of France? Answer in one sentence.")
+```{r chat-config}
+cfg <- llm_config("llamacpp", "gemma-3-270m", temperature = 0, max_tokens = 64)
 ```
 
-`thinking = FALSE` matters for Qwen3, which otherwise reasons at length before
-answering. Structured output, tools, streaming, log-probabilities, and the
-tidy verbs work as they do for hosted models.
-
-## The next-token distribution
-
-`llm_next_token()` returns the model's probability distribution over the next
-token after a context. The context is either a chat, rendered with the
-model's own template, or raw text given as `prompt`.
-
-```{r}
-llm_next_token(cfg, messages = "What is the capital of France? Answer in one sentence.",
-               prefill = "The capital of France is", top_n = 5)
+```{r chat, eval = live}
+r <- call_llm(cfg, "What country is Lima in? Answer in one word.")
+r
+r$device
+llm_local_status()$servers
 ```
 
-These are the model's probabilities before any sampling setting acts, so they
-do not depend on temperature or top-p. `full = TRUE` returns the whole
-vocabulary, about 150,000 rows for Qwen3.
+The first call starts a server for the model. It listens on this computer
+only and stops when R exits. The reply records the model file checksum
+in `model_sha256` and the llama.cpp build in `runtime_build`.
 
-## Words in the model's mouth
+## Choose the processor
 
-`prefill` writes the beginning of the assistant's reply. `llm_continue()`
-then shows how the model goes on from there; with `n` above one it returns a
-sample of continuations from the same point.
+During installation, LLMR tests the processor (CPU) and the first
+available graphics processor (GPU). It chooses the GPU if the results
+agree, unless the CPU is at least 20 percent faster. It uses the CPU
+when the GPU fails or disagrees. `llm_local_status()$defaults` shows the
+choice. Windows and Linux use Vulkan by default. Apple silicon uses Metal.
 
-```{r}
-llm_continue(cfg, messages = "Is coffee good for you?",
-             prefill = "Honestly, I am not sure, but", n = 3,
-             temperature = 1, max_tokens = 30, seed = 110)[, c("sample", "continuation")]
+```{r device, eval = FALSE}
+llm_local_start("gemma-3-270m", device = "cpu", threads = 2)
+llm_local_status()
+# On a computer with a listed GPU
+llm_local_start("gemma-3-270m", device = "gpu")
+llm_local_start("gemma-3-270m", device = "auto")
 ```
 
-Unless the configuration or the call sets them, the continuations are drawn
-from the model's full distribution: temperature 1, with none of the top-k,
-top-p, or min-p truncation that llama.cpp otherwise applies. The call above
-sets `temperature = 1` because `cfg` fixed it at 0, which gives the single
-most probable continuation. A seed makes a sample reproducible on the same llama.cpp build
-and device; continuation `i` uses `seed + i - 1`.
+Changing settings restarts the server. A forced device must be available.
+Use the same hardware and build when comparing probabilities.
+`device = "cpu"` in `llm_local_install()` skips the GPU trial and
+selects a processor build on Windows and Linux.
 
-Earlier turns can be faked as well, by passing them in `messages` with role
-`"assistant"`.
+## Compare possible answers
 
-## How probable is a given text?
+A token can be a word or part of one. `llm_next_token()` gives the
+most likely next tokens before sampling. Set `full = TRUE` for the
+whole vocabulary. A raw `prompt` lets you specify exactly where the
+text ends. A leading space can change how the model reads the next word.
 
-`llm_score()` gives the log-probability of each token of a text after a
-context, whether or not the model would have produced it.
-
-```{r}
-s <- llm_score(cfg, " Lyon.", prompt = "The capital of France is")
-s[, c("token", "logprob", "rank")]
+```{r tokens, eval = live}
+start <- "The capital of France is"
+pieces <- llm_tokenize(cfg, start)
+llm_detokenize(cfg, pieces$id)
+llm_next_token(cfg, prompt = start, top_n = 5)
+llm_choice_probs(cfg, c(" Paris", " Lyon"), prompt = start)
+s <- llm_score(cfg, " Lyon.", prompt = start)
+s[c("token", "logprob", "rank")]
 attr(s, "total_logprob")
+attr(s, "llmr_local")
 ```
 
-`llm_choice_probs()` compares several continuations of the same context.
-Longer options have lower total probability by construction, so options of
-similar length compare most directly. Each option is written as the model
-would produce it: at the start of a chat reply, without a leading space.
+`llm_choice_probs()` divides each option's probability by the sum for
+the listed options. `llm_score()` scores each token given the text
+before it. Both record the context and device in `llmr_local`.
 
-```{r}
-llm_choice_probs(cfg, c("Yes", "No"),
-                 messages = "Is Paris the capital of France? Answer yes or no.")
+For chat, `prefill` starts the reply for the model. The template
+shows where those words go. Raise the temperature above zero to
+sample different endings. `llm_continue()` takes its own output limit.
+
+```{r continue, eval = live}
+question <- "Name a color."
+cat(llm_render_template(cfg, question, prefill = "I like"))
+llm_continue(cfg, messages = question, prefill = "I like", n = 3,
+             temperature = 1, max_tokens = 12, seed = 110)
 ```
 
-## Tokens and templates
+## Compare texts
 
-`llm_tokenize()` and `llm_detokenize()` use the model's tokenizer, and
-`llm_render_template()` shows the exact text the model reads.
-
-```{r}
-llm_tokenize(cfg, "The capital of France is Paris.")
-cat(llm_render_template(cfg, "Name a color.", prefill = "My answer is"))
+```{r embedding, eval = FALSE}
+emb <- llm_config("llamacpp", "mxbai-embed-xsmall")
+x <- get_batched_embeddings(c("A rainy day", "It is raining"), emb)
+dim(x)
+stopifnot(all(is.finite(x)), all(rowSums(x^2) > 0))
+sum(x[1, ] * x[2, ]) / prod(sqrt(rowSums(x^2)))
 ```
 
-## Embeddings
+The matrix has one row per text and 384 columns. The last line gives
+cosine similarity. Mixedbread takes plain text. Some embedding models
+expect a short prefix. For example, `qwen3-embedding-0.6b` defaults
+to `task = "query"`. Use `task = "document"` for the passages to search.
 
-Four multilingual embedding models are available by name, from 132 MB to
-635 MB. `multilingual-e5-small` is the smallest and takes the prefix
-`"query: "` by default (`task = "passage"` for documents in retrieval);
-`granite-embedding-311m` and `bge-m3` need no prefix, and `bge-m3` has the
-strongest published results for Persian and Arabic; `embeddinggemma-2` was
-trained with task prefixes, which LLMR adds from `task =` (default
-`"similarity"`).
+## What to type at Other
 
-```{r, eval = FALSE}
-llm_local_install("multilingual-e5-small")
-texts <- c("The government raised the national budget for schools.",
-           "دولت بودجهٔ ملی مدارس را افزایش داد.")
-X <- get_batched_embeddings(texts, llm_config("llamacpp", "multilingual-e5-small"))
-sum(X[1, ] * X[2, ])  # vectors are unit length, so this is the cosine
+[Hugging Face](https://huggingface.co/models) hosts collections of
+files called repositories. Search for a model and select the GGUF
+filter. Choose a public repository from the model maker or the
+llama.cpp project (`ggml-org`). LLMR needs a single model file.
+It skips split files and `mmproj` files.
+
+Open [Mixedbread's model page](https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1).
+The heading gives the account and repository names. Under
+**Files and versions**, open the **gguf** folder. Copy the file's
+page address or its download link. The part after `main/` is the path inside the repository.
+
+Run `llm_local_install()`, choose **Other** and paste one line without
+quotes. The first three lines identify the repository. The rest select
+the same eight-bit file by format or path.
+
+```
+mixedbread-ai/mxbai-embed-xsmall-v1
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/tree/main
+mixedbread-ai/mxbai-embed-xsmall-v1:Q8_0
+mixedbread-ai/mxbai-embed-xsmall-v1/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/blob/main/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/resolve/main/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
 ```
 
-With `embeddinggemma-2`, `task = "search_query"` and `task = "document"` give
-the asymmetric prefixes for retrieval, `task = "none"` sends the text as
-written, and `dimensions = 256` truncates to one of the sizes the model was
-trained for.
+If several files match, the console offers a menu. Choose the file
+ending in `q8_0.gguf`. A script stops and lists commands for the
+matching files. If LLMR cannot tell what the model does, it asks you
+to choose generation or embeddings. In a script you can specify
+`kind` with `llm_local_model()`.
 
-## Reproducibility
+LLMR first looks for an installed match. If several installed files
+match, use a name from `llm_local_models()`. To select the same file
+directly in R, put the address in quotes.
 
-Each result of the token-level functions carries an attribute `llmr_local`
-that records the model, the sha256 of its file, the llama.cpp build, the
-device, and the exact context.
-
-The device matters. On the same model, log-probabilities computed on a Mac's
-GPU and on its CPU differ in the first decimal place (by up to about 0.2 in
-tests with Qwen3 0.6B), and on the CPU they also depend on settings such as
-flash attention, which LLMR turns off. Repeated requests on one device and
-build give identical values, so numbers meant to be compared should come from
-the same device, and on the CPU from the same type of machine. The device can
-be chosen when the server starts:
-
-```{r, eval = FALSE}
-llm_local_start("qwen3-0.6b", device = "cpu", threads = 4)
+```{r address, eval = FALSE}
+name <- llm_local_install("mixedbread-ai/mxbai-embed-xsmall-v1:Q8_0")
+llm_local_ready(name)
 ```
 
-`llm_score()` processes each prefix afresh, while the log-probabilities
-reported during generation come from processing tokens one at a time; the two
-differ by floating-point effects (about 1e-3 on the GPU, up to about 0.1 on
-the CPU), and `cache = TRUE` reproduces the generation values. Embeddings of
-the same text can differ by about 1e-3 between calls that batch it with
-different texts; starting an embedding server with `parallel = 1` and
-embedding texts one at a time makes them repeat exactly. Results that carry a
-claim are best checked against a full-precision reference implementation of
-the same model.
+## Free memory or disk space
 
-## Other models and systems
+`llm_local_stop()` frees memory and keeps the files for later.
+Remove a named model to free disk space. Use
+`llm_local_uninstall(all = TRUE)` only to remove every model, the
+server and its logs from the local folder.
 
-`llm_local_model()` describes any GGUF file on Hugging Face; its version and
-checksum are read from Hugging Face at install time and recorded.
-
-```{r, eval = FALSE}
-llm_local_install(llm_local_model("Qwen/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q8_0.gguf"))
-```
-
-The official llama.cpp builds run on macOS 13.3 or later, Windows with the
-Microsoft Visual C++ runtime, and Linux with glibc 2.34 or later (Ubuntu 22.04,
-Debian 12, RHEL 9, or newer). On older Linux systems, such as many computing
-clusters, a llama.cpp built on that system can be used through
-`llm_local_start(server = )`.
-
-```{r, include = FALSE}
+```{r remove, eval = FALSE}
 llm_local_stop()
+llm_local_uninstall("gemma-3-270m")
 ```

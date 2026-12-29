@@ -17,45 +17,45 @@ including its first attempt. The default is 3. See \code{\link[=call_llm_robust]
 fixed at \code{FALSE} and must not be supplied here.}
 }
 \value{
-After input validation, a data frame with existing result columns
-patched at the repeated row positions. A repeated call may fail again.
-Columns returned by the new calls but absent from \code{results} are not
-added. Other rows retain their values.
-
-When calls are repeated, the result has class \code{llmr_experiment}.
-When no row needs to be repeated, the original object is returned
-unchanged with a message.
+An \code{llmr_experiment} with the same columns as \code{results} and
+updated values for the rows that ran again. A repeated call may fail
+again. If there are no calls to repeat, the function returns the
+input object and prints a message.
 }
 \description{
-Repeats calls for rows whose \code{success} value is not \code{TRUE} and patches
-their results into the supplied data frame.
+Repeats calls for rows whose \code{success} value is not \code{TRUE} and updates
+their results in the supplied data frame.
 }
 \details{
-Selection depends on \code{success}, not \code{finish_reason}. Truncated and
-content-filtered replies returned with \code{success = TRUE} are retained.
+A draw number identifies one occurrence of the same request in the log.
+With log reuse, LLMR sends each selected row with the lowest draw number
+that has no successful record. Under \code{reuse = "only"} these rows stay
+failed. See \code{\link[=llm_log_enable]{llm_log_enable()}}.
+
+The function selects rows by \code{success} regardless of \code{finish_reason}.
+Truncated and content-filtered replies with \code{success = TRUE} are retained.
 To repeat such a request, pass its \code{config} and \code{messages} columns to
 \code{\link[=call_llm_par]{call_llm_par()}}. For a token-limit truncation, increase \code{max_tokens}
 in the configuration before repeating the request.
 
-The function rejects names consisting of a recognized result-column
+The function rejects column names made of a recognized result-column
 name followed by a numeric suffix, such as \code{success.1} or \code{duration.1}.
 These names can indicate a collision between input and result columns.
 Rename conflicting input columns before the original \code{\link[=call_llm_par]{call_llm_par()}}
 call. This check also applies when no row needs to be repeated.
 
-When both \code{structured_ok} and \code{structured_data} are present, they are
-recomputed for the repeated rows. Extracted structured fields are not
-replaced. When calls are repeated, the presence of this diagnostic pair
-produces a warning, whether or not fields were extracted.
+When both \code{structured_ok} and \code{structured_data} are present, LLMR
+recomputes them for repeated rows. It does not replace extracted structured
+fields. It warns whenever it repeats calls with both columns present,
+whether or not fields were extracted.
 
-Tag diagnostics and extracted tag columns are not recomputed. When calls
-are repeated, a warning is issued if both \code{tags_ok} and \code{tags_data} are
-present.
+LLMR does not recompute tag diagnostics or extracted tag columns. It warns
+if it repeats calls and both \code{tags_ok} and \code{tags_data} are present.
 
-To replace extracted fields, remove their old columns and use
-\code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}} or \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}} with the original
-extraction specification. If the old columns remain, the parsers write
-extracted values to new names with suffixes.
+To refresh extracted fields, drop the field columns and run
+\code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}} or \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}} with the same
+field specification. The parsers add suffixes if the field names
+match columns already in the data.
 }
 \examples{
 \dontrun{

@@ -1,15 +1,9 @@
-# generics_reset.R --------------------------------------------------------------
-# A shared S3 generic for resetting a stateful LLMR-family object to its initial
-# position (for example, an archive replayer whose queue has advanced). LLMR
-# defines the generic and an erroring default only; method packages register
-# class-specific methods. Additive: no existing LLMR behavior changes.
+# Reset stateful objects supplied by method packages.
 
 #' Reset a stateful object to its initial position
 #'
-#' A shared generic across the LLMR method packages, for objects that carry
-#' consumable state. LLMR defines the generic and an erroring default only; a
-#' method package (for example, an archive replayer) registers the concrete
-#' method that restores its state.
+#' Packages can define methods that restore an object's state.
+#' The default method raises an error.
 #'
 #' @param x An object with resettable state.
 #' @param ... Passed to methods.

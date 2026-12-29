@@ -8,7 +8,7 @@ llm_batch_cancel(job)
 }
 \arguments{
 \item{job}{An \code{llmr_batch_job} from \code{\link[=llm_batch_submit]{llm_batch_submit()}}, or the path to one
-saved via \code{state_path}.}
+saved with \code{state_path}.}
 }
 \value{
 The provider's response, invisibly.

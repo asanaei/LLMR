@@ -2,24 +2,24 @@
 % Please edit documentation in R/personas.R
 \name{llm_persona_overview}
 \alias{llm_persona_overview}
-\title{A compact overview of a persona frame for display}
+\title{An overview of a persona frame for display}
 \usage{
 llm_persona_overview(x, columns = NULL)
 }
 \arguments{
 \item{x}{A persona data frame.}
 
-\item{columns}{Optional character vector of either column handles or question
+\item{columns}{Optional character vector of column names or question
 wordings to include. When \code{NULL}, a default set is used.}
 }
 \value{
 A data frame with one row per persona.
 }
 \description{
-Builds a small data frame summarizing the personas, suitable for a browse or
-selection table. By default it surfaces a few widely useful fields (an ideology
-score when present, plus party, age, race, region, and religion when the
-dictionary names them); pass \code{columns} to choose your own.
+Builds a small data frame summarizing personas for browsing or selection.
+By default, it includes an ideology score when present and party, age,
+race, region, and religion when named in the dictionary. Use \code{columns} to
+choose fields.
 }
 \seealso{
 \link{anes_2024_personas}.

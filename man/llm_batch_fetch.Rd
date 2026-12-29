@@ -8,25 +8,28 @@ llm_batch_fetch(job)
 }
 \arguments{
 \item{job}{An \code{llmr_batch_job} from \code{\link[=llm_batch_submit]{llm_batch_submit()}}, or the path to one
-saved via \code{state_path}.}
+saved with \code{state_path}.}
 }
 \value{
 A tibble with \code{custom_id} plus the diagnostic columns described
-above. If the job is not finished yet, an error is raised; check with
-\code{\link[=llm_batch_status]{llm_batch_status()}} first.
+above. The \code{model_version} attribute gives the served model for each
+row as a character vector, with \code{NA} where the model is unknown.
+The function stops if the job is unfinished. Check \code{\link[=llm_batch_status]{llm_batch_status()}}.
 }
 \description{
-Retrieves a finished job and returns one row per submitted request, in
-submission order, with the core result columns of \code{\link[=call_llm_par]{call_llm_par()}}
-(response text, success, finish reason, token counts including cached
-tokens, response id, raw JSON); batch results have no \code{duration},
-\code{status_code}, \code{error_code}, or \code{bad_param} columns, and a failed row's
-\code{finish_reason} is \code{NA}. Rows whose requests failed carry the provider's
-error message; a request the provider did not return is marked "not
-returned by provider", and a reply that cannot be read is a failed row with
-the reason. Unparseable result lines, results for ids that were not
-submitted, and duplicate results (the first is kept) are reported in one
-warning. Parse structured replies afterwards with
-\code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}} or \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}}, exactly as for
-live results.
+Retrieves a finished job and returns one row per submitted request in
+submission order. The rows contain the core result columns of
+\code{\link[=call_llm_par]{call_llm_par()}} (response text, success, finish reason, token counts
+including cached tokens, response id and raw JSON). Batch results have no
+\code{duration}, \code{status_code}, \code{error_code}, or \code{bad_param} columns, and a
+failed row's \code{finish_reason} is \code{NA}.
+}
+\details{
+Rows for failed requests carry the provider's error message. A request
+the provider did not return is marked "not returned by provider". A reply
+that cannot be read is a failed row with the reason. The function gives one
+warning for unparseable result lines, results for ids that were not
+submitted, and duplicate results; it keeps the first result for each id.
+Parse structured replies afterwards with \code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}} or
+\code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}}, exactly as for live results.
 }

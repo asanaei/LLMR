@@ -13,47 +13,56 @@ llm_usage(x, prefix = NULL, price_table = NULL)
 diagnostics to summarize (e.g. \code{"answer"}). Inferred automatically when a
 single diagnostic block is present; required when several are.}
 
-\item{price_table}{Optional data frame you supply with your provider's
-current prices, holding columns \code{model}, \code{input}, and \code{output} (US dollars
-per \strong{million} tokens), and optionally \code{cached} (price per million cached
-prompt tokens). When given, a \code{cost_estimate} column is added: cached
-tokens are billed at the \code{cached} rate (or the \code{input} rate if no \code{cached}
-column), the remaining sent tokens at \code{input}, and everything beyond the
-prompt (\code{total_tokens - sent_tokens} when both are known, which includes
-Gemini's thinking tokens; otherwise the received tokens) at \code{output}. For
-Anthropic rows, whose sent count already excludes cache reads, all sent
-tokens are billed at \code{input}. The provider of a row is read from \code{x}'s
-\code{provider} column, which \code{\link[=call_llm_par]{call_llm_par()}} results carry, or else from an
-optional \code{provider} column of \code{price_table}; results of \code{\link[=llm_mutate]{llm_mutate()}},
-\code{\link[=llm_fn]{llm_fn()}}, and \code{\link[=llm_batch_fetch]{llm_batch_fetch()}} need the latter for Anthropic models,
-and rows with cached tokens and no known provider draw a warning. Rates
-must be numeric, finite, and
-nonnegative, and each model may appear once; a missing \code{cached} rate is
-allowed only for models whose rows have no cached tokens. Cache-write
-charges are not included. LLMR ships no price list, because prices change
-and a bundled table would go out of date without notice.}
+\item{price_table}{Optional data frame with your provider's current prices.
+It must contain \code{model}, \code{input}, and \code{output} columns (in one currency per
+\strong{million} tokens) and may include \code{cached} (the price per million cached
+prompt tokens). When supplied, it adds a \code{cost_estimate} column. Cached
+tokens are billed at the \code{cached} rate, or the \code{input} rate if there is no
+\code{cached} column. Remaining sent tokens are billed at \code{input}. Tokens beyond
+the prompt are billed at \code{output}. LLMR uses the received count, or
+\code{total_tokens - sent_tokens} if both counts are known and the difference
+is larger. This can include Gemini's thinking tokens. For
+Anthropic rows, the sent count excludes cache reads, so all sent tokens
+are billed at \code{input}. The provider for each row comes from the \code{provider}
+column of \code{x}, as in \code{\link[=call_llm_par]{call_llm_par()}} results, or from an optional
+\code{provider} column in \code{price_table}. Results from \code{\link[=llm_mutate]{llm_mutate()}},
+\code{\link[=llm_fn]{llm_fn()}}, and \code{\link[=llm_batch_fetch]{llm_batch_fetch()}} need the latter for Anthropic models.
+Supply a one-row price table when \code{x} has no \code{model} column. LLMR
+warns about rows with cached tokens and no known provider. Rates must
+be numeric, finite, and nonnegative, and each model may appear once. A
+missing \code{cached} rate is allowed only for models whose rows have no cached
+tokens. Cache-write charges are not included. LLMR supplies no price list.}
 }
 \value{
 A one-row tibble: \code{n}, \code{n_ok}, \code{n_failed}, \code{ok_rate}, \code{n_truncated}
 (finish \code{"length"}), \code{n_filtered} (finish \code{"filter"}), \code{sent_tokens},
 \code{rec_tokens}, \code{total_tokens}, \code{reasoning_tokens}, \code{cached_tokens}
 (prompt tokens served from the provider's cache, when reported),
-\code{n_unknown_tokens}
-(rows whose sent, received, or total count was not reported, so the token
-sums above understate the truth by those rows; failed calls count here
-when their usage is missing, although providers usually do not bill
-them, and skipped rows and batch follow-on rows do not), \code{duration_s}, (when a batch id
-column is present) \code{rowpack_calls} and \code{rows_per_rowpack}, and (when
-\code{price_table} is supplied) \code{cost_estimate} in the table's currency.
+\code{n_unknown_tokens}, \code{duration_s}, \code{rowpack_calls} and \code{rows_per_rowpack}.
+With \code{price_table}, it also gives \code{cost_estimate} in the table's currency.
+
+\code{n_unknown_tokens} counts rows with a missing sent, received or total
+token count, including failed calls. LLMR calculates the total from
+sent and received counts if both are available. It excludes skipped
+rows and rows numbered after the first within a grouped request because
+those rows have no separate token counts. See \code{\link[=llm_fn]{llm_fn()}} for row packing.
+
+\code{rowpack_calls} counts distinct request IDs in \code{rowpack_id} or
+\verb{<output>_rowpack}. \code{rows_per_rowpack} divides the number of result rows
+by that count. Both are \code{NA} if the result has no such IDs.
 }
 \description{
-Reads the diagnostic columns produced by \code{\link[=call_llm_par]{call_llm_par()}} (and
-\code{\link[=call_llm_broadcast]{call_llm_broadcast()}} / \code{\link[=llm_fn]{llm_fn()}} with \code{.return = "columns"}) or by
-\code{\link[=llm_mutate]{llm_mutate()}}, and returns a one-row tibble of counts and token totals. It
-reports \strong{tokens, not money}: sent, received, total, and reasoning tokens
-are summed with \code{na.rm = TRUE} (correct under row batching, which attributes a
-batch's tokens to its first row and leaves the rest \code{NA}). To estimate cost,
-multiply these by your provider's current per-token prices yourself.
+Summarizes diagnostic columns from \code{\link[=call_llm_par]{call_llm_par()}}, from
+\code{\link[=call_llm_broadcast]{call_llm_broadcast()}} or \code{\link[=llm_fn]{llm_fn()}} with \code{.return = "columns"}, or from
+\code{\link[=llm_mutate]{llm_mutate()}}. It returns a one-row tibble of counts and token totals,
+summing available counts and durations and omitting missing values. Check
+\code{n_unknown_tokens} before interpreting a zero, and supply \code{price_table} to
+estimate cost. \code{n_failed} includes skipped rows and requests rejected before
+sending; \code{\link[=report]{report()}} counts failures among attempted calls separately.
+}
+\details{
+A reply read from the log contributes the tokens and duration of the
+original call. Reading it incurs no additional provider charge.
 }
 \examples{
 res <- tibble::tibble(

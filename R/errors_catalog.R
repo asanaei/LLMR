@@ -1,28 +1,8 @@
-# errors_catalog.R
-# -------------------------------------------------------------------
-# Catalog of documented provider error codes and the classifier that
-# perform_request() uses to type an HTTP failure before raising it.
-#
-# Categories (each becomes a condition class llmr_api_<category>_error):
-#   param       request-side: malformed request, bad parameter, unknown
-#               model, oversized payload. Not retryable.
-#   auth        key, permission, or region problem. Not retryable.
-#   billing     empty balance, exhausted credit, or a spend cap. Not
-#               retryable: no repeat of the same request can succeed until
-#               the account changes.
-#   rate_limit  throttling. Retryable with backoff.
-#   server      provider-side failure or overload. Retryable.
-#   unknown     anything the catalog cannot place.
-#
-# The same code string can mean different things at different providers,
-# which is why the catalog is keyed by provider. Two documented examples:
-# `insufficient_quota` at OpenAI means the account is out of credit
-# (billing), while at DashScope (Alibaba) it means requests-per-minute
-# throttling (rate_limit); a 403 at xAI is a permission problem (auth),
-# while at Together it signals a prompt that exceeds the model's context
-# window (param).
-#
-# Sources, all read 2026-07-31:
+# Classify HTTP errors by provider code and status.
+# For example, OpenAI uses insufficient_quota for an empty balance.
+# DashScope uses the same code for a temporary rate limit.
+
+# Provider error references
 #   openai     https://developers.openai.com/api/docs/guides/error-codes
 #   anthropic  https://platform.claude.com/docs/en/api/errors
 #   gemini     https://ai.google.dev/gemini-api/docs/troubleshooting
@@ -34,14 +14,11 @@
 #   together   https://docs.together.ai/docs/error-codes
 #   openrouter https://openrouter.ai/docs/api-reference/errors
 #   meta       https://dev.meta.ai/docs/protocols/chat-completions
-#               (read 2026-10-18; 400, 429, and 504, all covered below)
 #   voyage     https://docs.voyageai.com/docs/error-codes
 #   ollama     https://github.com/ollama/ollama/blob/main/docs/api.md
-#               (error bodies are {"error": "<text>"}, observed behavior;
-#               the shape is not formally documented)
+#               (the API can return {"error": "<text>"})
 #   xai        https://docs.x.ai/developers/debugging
-# Xiaomi publishes no public error reference; its endpoint is
-# OpenAI-compatible and the status mapping below covers it.
+# Xiaomi's OpenAI-compatible endpoint uses the shared HTTP status map.
 
 # Status-code mapping shared by every provider. Provider-specific entries
 # below override it where a provider's documentation departs from it.
@@ -143,16 +120,17 @@
   if (is.null(err) || inherits(err, "try-error") || !is.list(err)) {
     return(list(reason = fallback, code = NA_character_, param = NA_character_))
   }
-  e <- err$error
+  e <- err[["error"]]
   if (is.character(e) && length(e) == 1L) {
     return(list(reason = e, code = NA_character_, param = NA_character_))
   }
-  reason <- err$error$message %||% err$message %||% err$detail %||%
-    err$error$type %||% err$error$code %||% fallback
+  # A numeric status or logical flag can accompany a top-level message.
+  if (!is.list(e)) e <- list()
+  reason <- e[["message"]] %||% err[["message"]] %||% err[["detail"]] %||%
+    e[["type"]] %||% e[["code"]] %||% fallback
   # Prefer a named code string over a numeric echo of the HTTP status
   # (Gemini bodies carry both: code = 429, status = "RESOURCE_EXHAUSTED").
-  cands <- list(err$error$code, err$error$type, err$error$status,
-                err$code, err$type)
+  cands <- list(e[["code"]], e[["type"]], e[["status"]], err[["code"]], err[["type"]])
   cands <- Filter(function(x) length(x) == 1L && !is.na(x) && nzchar(as.character(x)), cands)
   code <- NA_character_
   for (x in cands) {
@@ -160,7 +138,7 @@
     if (!grepl("^[0-9]+$", xs)) { code <- xs; break }
   }
   if (is.na(code) && length(cands)) code <- as.character(cands[[1]])
-  param <- err$error$param %||% err$param %||% NA_character_
+  param <- e[["param"]] %||% err[["param"]] %||% NA_character_
   list(reason  = as.character(reason)[1],
        code    = code,
        param   = as.character(param)[1])
@@ -173,7 +151,7 @@
 # invalid_request_error). The wording check never touches a 429: at several
 # providers quota wording on a 429 describes recoverable throttling
 # (Gemini's per-minute quotas), which retrying handles.
-.llmr_classify_error <- function(provider, status, code = NULL, message = "") {
+.llmr_classify_error <- function(provider, status, code = NULL, message = "", param = NA_character_) {
   category <- .llmr_status_category(status)
   p <- if (length(provider) == 1L && !is.na(provider)) tolower(provider) else ""
   ov <- .llmr_status_overrides[[p]]
@@ -187,11 +165,16 @@
     category <- unname(map[[cd]])
   }
   s <- suppressWarnings(as.integer(status[1]))
-  if (category %in% c("param", "auth", "unknown") &&
-      !identical(s, 429L) &&
-      grepl("usage limit|quota|billing|credit|insufficient balance|arrear|out of balance|top up",
-            message, ignore.case = TRUE)) {
-    category <- "billing"
-  }
-  category
+  # A field name or quoted user text can contain words such as credit
+  # or quota. Only use wording when the API did not flag a parameter.
+  if (!is.na(param) || identical(s, 429L) || !category %in% c("param", "auth", "unknown"))
+    return(category)
+  billing <- paste0(
+    "insufficient (balance|credits?|funds)|out of (balance|credits?)|in arrears|",
+    "credit balance (is )?too low|billing (is )?(disabled|required)|",
+    "(reached|exceeded|exhausted) (your |the )?(specified |current )?(api )?(usage limit|quota|spend limit)|",
+    "(usage limit|quota|spend limit)( (of|for) [[:alnum:] -]+)? (is |has been )?",
+    "(used up|exhausted|reached|exceeded)"
+  )
+  if (isTRUE(grepl(billing, message, ignore.case = TRUE))) "billing" else category
 }

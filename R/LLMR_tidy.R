@@ -1,13 +1,6 @@
-# LLMR_tidy.R ---------------------------------------------------------------
+# Apply models to vectors and data frames and match free text to labels.
 
-#' @importFrom glue glue_data
-
-# ---- shared helpers for the tidy layer -------------------------------------
-
-# Which rows reference at least one NA value in their prompt template(s)?
-# glue's `.na = NULL` propagates missingness, so re-rendering with it turns
-# "any placeholder was NA" into an NA result without guessing column names.
-# Templates glue cannot parse yield FALSE (no detection) rather than an error.
+# Ask glue to propagate missing values without guessing column names.
 .llm_na_rows <- function(df, prompt = NULL, .messages = NULL) {
   n <- nrow(df)
   templates <- c(
@@ -26,23 +19,18 @@
   out
 }
 
-# Expand a result tibble computed on a subset of rows back to n rows, leaving
-# all-NA rows (same column schema) where rows were skipped. Skipped rows are
-# labeled in finish_reason so they are distinguishable from failures.
-.llm_expand_skipped <- function(res, keep, n) {
-  if (all(keep)) return(res)
-  out <- res[rep(NA_integer_, n), , drop = FALSE]
-  out[which(keep), ] <- res
-  if ("finish_reason" %in% names(out)) {
-    out$finish_reason[!keep] <- "skipped"
+.llm_complete_rows <- function(res, keep) {
+  if (!all(keep)) {
+    out <- res[rep(NA_integer_, length(keep)), , drop = FALSE]
+    out[which(keep), ] <- res
+    if ("finish_reason" %in% names(out)) out$finish_reason[!keep] <- "skipped"
+    if ("success" %in% names(out)) out$success[!keep] <- NA
+    res <- out
   }
-  if ("success" %in% names(out)) out$success[!keep] <- NA
-  out
+  .llm_outcome_note(res)
+  res
 }
 
-# One-line outcome note after a run with failures or truncations, so problems
-# are visible even when the user asked for plain text. Silenced by
-# options(llmr.quiet = TRUE).
 .llm_outcome_note <- function(res) {
   if (isTRUE(getOption("llmr.quiet"))) return(invisible(NULL))
   if (!is.data.frame(res) || !"success" %in% names(res)) return(invisible(NULL))
@@ -62,26 +50,14 @@
   invisible(NULL)
 }
 
-# Resolve a defused .before/.after argument (a tidyselect quosure) to the
-# column name(s) it selects, or NULL when the argument was not supplied. Doing
-# this once, at each verb's boundary, is what makes .before/.after robust:
-# is.null(.before) would force-evaluate a bare-symbol column reference and error
-# ("object 'id' not found"), and forwarding a quosure through delegating verbs
-# (llm_mutate -> llm_mutate_structured/tags -> the batched engines) is fragile
-# across the mixed call styles. A resolved character name has neither problem --
-# it forwards cleanly and re-resolves to itself. quo_is_null() detects "not
-# supplied" without evaluating; tidyselect handles a bare symbol, a string, or
-# any tidyselect helper (last_col(), starts_with(), ...) uniformly.
+# Resolve bare column names before forwarding them through another verb.
 .llm_reloc_name <- function(quo, data) {
   if (rlang::quo_is_null(quo)) return(NULL)
   nm <- names(tidyselect::eval_select(quo, data))
   if (!length(nm)) NULL else nm
 }
 
-# Append the generated columns, or relocate them to the resolved .before/.after
-# column name(s). Neither supplied -> append (dplyr::mutate semantics); with both
-# NULL, dplyr::relocate() would instead move them to the FRONT, which is the bug
-# this guard prevents.
+# With neither position supplied, relocate() would move the columns to the front.
 .llm_relocate_added <- function(df, added_names, before_name, after_name) {
   if (is.null(before_name) && is.null(after_name)) return(df)
   if (!is.null(before_name)) {
@@ -93,11 +69,6 @@
   }
 }
 
-# The output column name for the shorthand form `newcol = "<prompt>"`: the name
-# of the first character-valued entry in `dots`. The structured/tags variants use
-# this to identify the output column BY NAME, which is robust when that name
-# already exists in the data; set-differencing the result columns is not (the
-# clobbered original is excluded, so the first "new" column is <out>_finish).
 .llm_shorthand_name <- function(dots) {
   nm <- names(dots)
   if (is.null(nm)) return(NULL)
@@ -106,9 +77,7 @@
   if (!length(cand)) NULL else nm[[cand[[1]]]]
 }
 
-# Overwrite-with-notice semantics for generated columns, mirroring
-# dplyr::mutate(): an existing column of the same name is replaced (and a note
-# is emitted) instead of letting bind_cols() mangle both names.
+# Drop replaced columns first so bind_cols() keeps the requested names.
 .llm_drop_clobbered <- function(.data, new_names, context = "llm_mutate()") {
   clobber <- intersect(new_names, names(.data))
   if (length(clobber)) {
@@ -122,99 +91,74 @@
   .data
 }
 
-
-#' @title Apply an LLM prompt over vectors/data frames
+#' @title Apply an LLM prompt to a vector or data frame
 #' @name llm_fn
 #' @rdname llm_fn
 #' @export
-#' @param x A character vector *or* a data.frame/tibble.
-#' @param prompt A glue template string. With a data-frame you may reference
-#'   columns (`{col}`); with a vector the placeholder is `{x}`.
+#' @param x A character vector, data frame, or tibble.
+#' @param prompt A glue template string. For a data frame, use column names
+#'   (`{col}`); for a vector, use `{x}`.
 #' @param .config An [llm_config] object.
 #' @param .system_prompt Optional system message (character scalar).
-#' @param ... Passed unchanged to [call_llm_broadcast()] (e.g. `tries`,
-#'   `progress`, `verbose`).
-#' @param .tags Optional character vector of XML-like tag names to request and parse.
-#'   When supplied, delegates to [llm_fn_tags()] for tag-based extraction.
+#' @param ... Arguments for [call_llm_broadcast()] with chat models or
+#'   [get_batched_embeddings()] with embedding models.
+#' @param .tags Optional character vector of XML-like tag names to request
+#'   and parse. Uses [llm_fn_tags()] to extract the tags.
 #' @param .fields Optional field selector for tag extraction (see [llm_fn_tags()]).
 #' @param .return One of \code{c("text","columns","object")}. `"columns"`
 #'   returns a tibble of diagnostic columns; `"text"` returns a character
 #'   vector; `"object"` returns a list of `llmr_response` (or `NA` on failure).
-#' @param .na_action What to do with elements whose template references an `NA`
-#'   value. `"send"` (default) renders `NA` as an empty string and sends the
-#'   prompt anyway; `"skip"` does not call the API for those elements and
-#'   returns `NA` for them (`finish_reason = "skipped"` in column mode);
-#'   `"error"` stops before any call is made. `"skip"`/`"error"` are not
-#'   available together with `.tags`.
-#' @param .rows_per_prompt Integer scalar, or `Inf`. Number of input elements packed
-#'   into a single generative request. The default, `1`, sends one request per
-#'   element (the historical behavior). When greater than `1`, elements are
-#'   grouped and transmitted in one call wrapped in numbered
-#'   `<row_1>...</row_1>` tags (see *Row batching* below); `Inf` sends all
-#'   elements in a single call. Ignored for embedding configurations, which use
-#'   [get_batched_embeddings()] instead.
-#' @param .rowpack_payload One of `c("user","system")`. Channel to which the
-#'   `<row_i>` data block is appended when batching. The imperative instruction
-#'   is always placed in the system message; this argument controls only where
-#'   the data goes. The default, `"user"`, keeps a static system prompt
-#'   cacheable.
-#' @param .rowpack_recovery How to handle rows that a batched call leaves
-#'   unresolved (dropped, malformed, or truncated). One of:
+#' @param .na_action `"send"` replaces missing values with empty strings.
+#'   `"skip"` omits those requests and leaves missing answers with
+#'   `finish_reason = "skipped"` in columns mode. `"error"` stops before
+#'   sending. Tags require `"send"`.
+#' @param .rows_per_prompt Integer scalar, or `Inf`. Number of input elements
+#'   per generative request. The default, `1`, sends one request per element.
+#'   Use `Inf` for one initial group. Embeddings require the default value.
+#'   Use [get_batched_embeddings()] for embedding batches.
+#' @param .rowpack_payload Put the numbered rows in the user message
+#'   (the default) or the system message.
+#' @param .rowpack_recovery How to handle unresolved rows (dropped, malformed,
+#'   or truncated) from a batched call. One of:
 #'   \describe{
-#'     \item{`"halve_recursive"`}{(default) re-issue the unresolved rows at half
-#'       the batch size, recursing down to single rows.}
-#'     \item{`"halve_once"`}{re-issue at half the batch size exactly once, then
-#'       give up on any still-unresolved rows.}
-#'     \item{`"singletons"`}{re-issue each unresolved row on its own.}
-#'     \item{`"retry_same"`}{re-issue the failed batch once at the same size.}
+#'     \item{`"halve_recursive"`}{The default resends unresolved rows in
+#'       smaller groups as needed, down to single rows.}
+#'     \item{`"halve_once"`}{Resend in smaller groups once.}
+#'     \item{`"singletons"`}{resend each unresolved row separately.}
+#'     \item{`"retry_same"`}{Retry the unresolved rows together once.}
 #'     \item{`"none"`}{do not recover; unresolved rows are returned as `NA`.}
 #'   }
-#'   Recovery is bounded by an internal call budget so it always terminates.
+#'   With either halving method, LLMR normally halves the group size and
+#'   rounds up. It can go straight to single rows, for example if the
+#'   request exceeds the model's context limit. Recovery has a call limit.
 #'
-#' @return For generative mode:
+#' @return In generative mode:
 #' - `.return = "text"`: character vector
 #' - `.return = "columns"`: tibble with diagnostics
 #' - `.return = "object"`: list of `llmr_response` (or `NA` on failure;
-#'   unavailable when `.rows_per_prompt > 1`)
-#' For embedding mode, always a numeric matrix.
+#'   unavailable for plain text when `.rows_per_prompt > 1`)
+#'
+#' With `.tags`, `"object"` returns parsed tag lists and `"text"` returns
+#' `NA` for incomplete tags. Embedding calls return a matrix or `NULL`
+#' when there are no texts to embed.
 #'
 #' @section Batching, chunking, and row packing:
-#' "Batch" appears in three distinct senses in LLMR, and they are easy to keep
-#' apart once you note which path each belongs to. (1) The asynchronous provider
-#' Batch API ([llm_batch_submit()] and friends) defers a whole job for later
-#' delivery at a reduced price; it is the only deferred path here. (2) In the
-#' embedding path, [get_batched_embeddings()]'s `batch_size` sets how many texts
-#' go in one synchronous embedding request, bounded by the provider's per-call
-#' limit. (3) In the generative path, the `.rows_per_prompt` argument here packs
-#' several data rows into one generative prompt and parses them back into rows.
-#' Senses (2) and (3) are synchronous: `batch_size` and `.rows_per_prompt`
-#' control how work is grouped into requests, not the per-token rate, so the
-#' synchronous helpers do not themselves apply a provider discount. Pricing is a
-#' separate axis: several providers bill batched *embeddings* at a reduced rate
-#' through a dedicated async/batch tier (the embedding analogue of (1)), so
-#' embeddings are not categorically full-price; that discount is a property of
-#' the endpoint, not of `batch_size`. Row packing (3) can still lower total
-#' tokens by amortizing shared prompt overhead across rows, again without
-#' changing the rate.
+#' [llm_batch_submit()] sends the job to the provider to process in the
+#' background. Use [llm_batch_fetch()] to retrieve the results after it finishes.
+#' [get_batched_embeddings()] groups texts by `batch_size`.
+#' For chat, `.rows_per_prompt` groups rows in a request to save repeated
+#' text. Grouping changes the number of requests. The provider sets the
+#' price per token.
 #'
 #' @section Row packing:
-#' With `.rows_per_prompt > 1`, several input elements travel in one generative
-#' request: LLMR wraps each element's prompt in a numbered tag,
-#' `<row_1>...</row_1>`, `<row_2>...</row_2>`, and so on, appends that block to
-#' the message (see `.rowpack_payload`), and instructs the model to answer each
-#' item inside a matching numbered tag. The reply is split back into the
-#' original elements by those numbers. Batching trades a smaller number of
-#' (larger) requests for some dependence on the model following the protocol; it
-#' is most useful with capable models at `temperature = 0`, and it is a net loss
-#' when the model ignores the wrapping. Results are deterministic given the
-#' model's outputs: partitioning and parsing add no randomness. Rows the model
-#' drops, reorders, duplicates, or truncates are detected and re-issued
-#' according to `.rowpack_recovery`. Because a batch shares one underlying call,
-#' token counts are reported once per batch (on its first resolved row, `NA`
-#' elsewhere), as is the wall-clock duration, so that summing those columns is
-#' correct. When a batch reply is entirely unusable and its rows succeed only
-#' through recovery calls, the failed call's spend has no successful row to
-#' land on, so sums can slightly undercount in heavy-recovery runs.
+#' LLMR wraps each item in a numbered tag such as `<row_1>...</row_1>` and
+#' matches replies by number, even if they arrive out of order.
+#' With tag output, the field tags go inside each numbered block.
+#' Single rows use the ordinary format. Only unresolved rows need recovery.
+#' A column result includes `rowpack_id`, `rows_per_prompt` and `rowpack_row`
+#' if a multirow request resolves at least one row. Token counts and
+#' duration appear once on the first resolved row or a terminal failure.
+#' Totals can miss requests that resolved no rows before a retry.
 #'
 #' @seealso [llm_mutate()], [llm_fn_structured()], [llm_fn_tags()],
 #'   [setup_llm_parallel()], [call_llm_broadcast()],
@@ -242,25 +186,18 @@ llm_fn <- function(x,
                    .rowpack_payload = c("user", "system"),
                    .rowpack_recovery = c("halve_recursive", "halve_once",
                                        "singletons", "retry_same", "none")) {
-
   stopifnot(inherits(.config, "llm_config"))
   .return <- match.arg(.return)
   .na_action <- match.arg(.na_action)
   .batched <- .validate_rows_per_prompt(.rows_per_prompt)
   .rowpack_payload  <- match.arg(.rowpack_payload)
   .rowpack_recovery <- match.arg(.rowpack_recovery)
-  if (.batched) .assert_batch_not_embedding(.config)
 
-  row_df0 <- if (is.data.frame(x)) x else data.frame(x = x, stringsAsFactors = FALSE)
-  n_rows  <- nrow(row_df0)
-  na_rows <- if (.na_action != "send") .llm_na_rows(row_df0, prompt = prompt) else rep(FALSE, n_rows)
-  if (.na_action == "error" && any(na_rows)) {
-    stop("Rows with NA in their prompt template: ",
-         paste(utils::head(which(na_rows), 10L), collapse = ", "),
-         if (sum(na_rows) > 10L) " ..." else "",
-         ". Use .na_action = \"skip\" or clean the data first.", call. = FALSE)
-  }
-  keep <- !na_rows
+  data <- if (is.data.frame(x)) x else data.frame(x = x, stringsAsFactors = FALSE)
+  keep <- if (.na_action == "send") rep(TRUE, nrow(data)) else !.llm_na_rows(data, prompt)
+  if (.na_action == "error") .llm_check_missing(keep)
+  if (any(keep)) .config <- .llmr_local_config(.config)
+  if (.batched) .assert_batch_not_embedding(.config)
 
   if (!is.null(.tags)) {
     if (.na_action != "send") {
@@ -279,185 +216,201 @@ llm_fn <- function(x,
                        .rowpack_recovery = .rowpack_recovery))
   }
 
-  user_txt <- .llm_glue_rows(row_df0, prompt, n_rows)
-
-  # Embeddings branch
-  if (.is_embedding_config(.config)) {
-    emb <- get_batched_embeddings(
-      texts        = user_txt[keep],
-      embed_config = .config,
-      ...
-    )
-    if (all(keep)) return(emb)
-    if (is.null(emb)) return(NULL)
-    out <- matrix(NA_real_, nrow = n_rows, ncol = ncol(emb),
-                  dimnames = list(NULL, colnames(emb)))
-    out[which(keep), ] <- emb
-    return(out)
-  }
+  user <- .llm_glue_rows(data, prompt, nrow(data))
+  if (.is_embedding_config(.config))
+    return(.llm_embed_rows(user, keep, .config, ...))
 
   if (.batched) {
     if (.return == "object")
-      stop(".return = \"object\" is not supported with .rows_per_prompt > 1.",
-           call. = FALSE)
-    res <- .run_batched(
-      config         = .config,
-      per_row_texts  = user_txt[keep],
-      system_text    = .system_prompt,
-      mode           = "plain",
-      rows_per_prompt     = .rows_per_prompt,
-      rowpack_payload  = .rowpack_payload,
-      rowpack_recovery = .rowpack_recovery,
-      dots           = rlang::dots_list(...)
-    )
-    res <- .llm_expand_skipped(res, keep, n_rows)
-    .llm_outcome_note(res)
-    if (.return == "text")
-      return(ifelse(res$success %in% TRUE, res$response_text, NA_character_))
-    return(tibble::as_tibble(res[, intersect(c(
-      "response_text","finish_reason",
-      "sent_tokens","rec_tokens","total_tokens","reasoning_tokens","cached_tokens",
-      "success","error_message","status_code","error_code","bad_param",
-      "response_id","duration","raw_response_json",
-      "rowpack_id","rows_per_prompt","rowpack_row"), names(res))]))
+      stop(".return = \"object\" is not supported with .rows_per_prompt > 1.", call. = FALSE)
+    res <- .run_batched(.config, user[keep], .system_prompt, mode = "plain",
+                        rows_per_prompt = .rows_per_prompt, rowpack_payload = .rowpack_payload,
+                        rowpack_recovery = .rowpack_recovery, dots = rlang::dots_list(...))
+  } else {
+    msgs <- .llm_build_messages_df(data[keep, , drop = FALSE], prompt = prompt,
+                                    .system_prompt = .system_prompt)
+    res <- call_llm_broadcast(config = .config, messages = msgs, ...)
   }
-
-  # Build messages through the shared renderer (R/render_messages.R) so llm_fn(),
-  # llm_mutate(), and llm_preview() never diverge. For a bare-vector `x`, glue
-  # against a one-column data.frame `x`; this is byte-identical to the previous
-  # inline lapply() and is locked by golden tests (test-render-messages.R).
-  msgs <- .llm_build_messages_df(row_df0[keep, , drop = FALSE], prompt = prompt,
-                                 .system_prompt = .system_prompt)
-
-  res <- call_llm_broadcast(
-    config   = .config,
-    messages = msgs,
-    ...
-  )
-  res <- .llm_expand_skipped(res, keep, n_rows)
-  .llm_outcome_note(res)
-
-  if (.return == "text") {
-    return(ifelse(res$success %in% TRUE, res$response_text, NA_character_))
-  }
-
+  res <- .llm_complete_rows(res, keep)
+  if (.return == "text") return(ifelse(res$success %in% TRUE, res$response_text, NA_character_))
   if (.return == "object") {
+    # A text-only provider leaves a NULL response. Assigning NULL here
+    # drops an element, while a data frame must retain its row positions.
     out <- vector("list", nrow(res))
     for (i in seq_len(nrow(res))) {
       out[[i]] <- if (isTRUE(res$success[i])) res$response[[i]] else NA
     }
     return(out)
   }
-
-  tibble::as_tibble(res[, intersect(c(
-    "response_text","finish_reason",
-    "sent_tokens","rec_tokens","total_tokens","reasoning_tokens","cached_tokens",
-    "success","error_message","status_code","error_code","bad_param",
-    "response_id","duration","raw_response_json"
-  ), names(res))])
-
+  fields <- c("response_text", "finish_reason", "sent_tokens", "rec_tokens", "total_tokens",
+              "reasoning_tokens", "cached_tokens", "success", "error_message", "status_code",
+              "error_code", "bad_param", "response_id", "duration", "raw_response_json",
+              if (.batched) c("rowpack_id", "rows_per_prompt", "rowpack_row"))
+  tibble::as_tibble(res[, intersect(fields, names(res))])
 }
 
+.llm_embed_rows <- function(texts, keep, config, ...) {
+  emb <- get_batched_embeddings(texts = texts[keep], embed_config = config, ...)
+  if (all(keep) || is.null(emb)) return(emb)
+  full <- matrix(NA_real_, nrow = length(keep), ncol = ncol(emb),
+                 dimnames = list(NULL, colnames(emb)))
+  full[which(keep), ] <- emb
+  full
+}
+
+# label-match-v1 compares the whole reply with each allowed label.
+.llm_label_key <- function(x) {
+  x <- enc2utf8(as.character(x))
+  x <- gsub("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u061c\u00ad\u0640\u064b-\u0652\u0670]",
+            "", x, perl = TRUE)
+  x <- gsub("[\\h\\v]", "", x, perl = TRUE)
+  x <- chartr("\u064a\u0649\u0643\u06f0-\u06f9\u0660-\u0669",
+              "\u06cc\u06cc\u06a90-90-9", x)
+  # Only the right edge can lose a full stop. Each run can mix wrappers.
+  edge <- "][(){}\"'\u0060*_\u2018-\u201f\u00ab\u00bb\u2039\u203a"
+  x <- gsub(paste0("^[", edge, "]+|[", edge, ".\u06d4\u3002\u0964]+$"),
+            "", x, perl = TRUE)
+  tolower(x)
+}
+
+.llm_label_keys <- function(labels) {
+  if (is.null(labels)) return(NULL)
+  if (!(is.character(labels) || is.factor(labels) || is.numeric(labels)) ||
+      !is.null(dim(labels)) || !length(labels) || anyNA(labels)) {
+    stop("Supply a nonempty vector of labels without missing values.", call. = FALSE)
+  }
+  keys <- if (is.numeric(labels)) labels else .llm_label_key(labels)
+  if ((is.numeric(keys) && any(!is.finite(keys))) || any(!nzchar(keys)) ||
+      anyDuplicated(keys)) {
+    stop("Labels must be finite, nonempty and distinct under label-match-v1.", call. = FALSE)
+  }
+  keys
+}
+
+.llm_match_labels <- function(x, labels, keys) {
+  if (is.numeric(x) && is.numeric(labels)) return(unname(labels[match(x, keys)]))
+  key <- .llm_label_key(x)
+  if (is.numeric(labels)) {
+    # Restrict conversion to signed decimals. R also accepts hex and exponents.
+    decimal <- grepl("^[+-]?([0-9]+(\\.[0-9]+)?|\\.[0-9]+)$", key, perl = TRUE)
+    key[!decimal] <- NA_character_
+    key <- as.numeric(key)
+  }
+  if (is.character(labels)) labels <- factor(labels, levels = labels)
+  unname(labels[match(key, keys)])
+}
 
 #' Mutate a data frame with LLM output
 #'
-#' Adds one or more columns to `.data` that are produced by a Large-Language-Model.
+#' Run a model on each row and add its answers to the data frame.
 #'
-#' @param .data A data.frame / tibble.
-#' @param output Unquoted name that becomes **the new column** (generative) *or*
-#'   **the prefix** for embedding columns. In shorthand form, omit this argument
+#' @param .data A data frame or tibble.
+#' @param output The unquoted name of the reply column or the prefix for
+#'   embedding columns. To use the shorthand, omit this argument
 #'   and pass `newcol = "<glue prompt>"` or
 #'   `newcol = c(system = "...", user = "...")` through `...`.
-#' @param prompt Optional glue template string for a single user turn; reference
-#'   any columns in `.data` (e.g. `"{id}. {question}\nContext: {context}"`).
-#'   Ignored if `.messages` is supplied.
-#' @param .messages Optional **named** character vector of glue templates to build
-#'   a multi-turn message, using roles in `c("system","user","assistant","file")`.
-#'   Values are glue templates evaluated per-row; all can reference multiple columns.
-#'   For multimodal, use role `"file"` with a column containing a path template.
-#' @param .config An [llm_config] object (generative or embedding).
+#' @param prompt A glue template for a single user turn. You can refer to
+#'   columns in `.data` (e.g. `"{id}. {question}\nContext: {context}"`).
+#'   LLMR uses `.messages` if you supply both.
+#' @param .messages A character vector of glue templates for the conversation.
+#'   Use role names from `c("system","user","assistant","file")`. LLMR treats
+#'   unnamed entries as user messages. It fills the templates from each row.
+#'   Use the role `"file"` for a template that gives a local file path.
+#' @param .config An [llm_config] object for chat or embeddings.
 #' @param .system_prompt Optional system message sent with every request when
 #'   `.messages` does not include a `system` entry.
-#' @param .before,.after Standard [dplyr::relocate] helpers controlling where the
-#'   generated column(s) are placed.
-#' @param .return One of \code{c("columns","text","object")}. For generative mode,
-#'   controls how results are added. `"columns"` (default) adds text plus
-#'   diagnostic columns; `"text"` adds a single text column; `"object"` adds a
-#'   list-column of `llmr_response` objects named `<output>_obj`. Ignored (with
-#'   a warning) when `.structured = TRUE` or `.tags` is supplied, which always
-#'   return parsed columns.
-#' @param .na_action What to do with rows whose template references an `NA`
-#'   value. `"send"` (default) renders `NA` as an empty string and sends the
-#'   prompt anyway; `"skip"` does not call the API for those rows (the output
-#'   column is `NA` and `finish_reason` is `"skipped"`); `"error"` stops before
-#'   any call is made. With `.structured` or `.tags`, only `"send"` and
-#'   `"error"` are available.
-#' @param .structured Logical. If `TRUE`, enables structured JSON output with automatic
-#'   parsing. When enabled, this is equivalent to calling [llm_mutate_structured()].
-#'   Default is `FALSE`.
-#' @param .schema Optional JSON Schema (R list). When `.structured = TRUE`, this schema
-#'   is sent to the provider for validation and used for local parsing. When `NULL`,
-#'   only JSON mode is enabled (no strict schema validation).
-#' @param .fields Optional character vector of fields to extract from parsed JSON
-#'   or tag output. In JSON mode, supports nested paths (e.g., `"user.name"` or
-#'   `"/data/items/0"`). When `NULL` and `.schema` is provided, auto-extracts all
-#'   top-level schema properties. In tag mode, `NULL` extracts all `.tags`. Set
-#'   to `FALSE` to skip field extraction entirely.
-#' @param .tags Optional character vector of XML-like tag names to request and parse,
-#'   such as `c("age", "job")`. When supplied, [llm_mutate()] delegates to
-#'   [llm_mutate_tags()] and adds `tags_ok`, `tags_data`, and one column per tag
-#'   unless `.fields = FALSE`.
-#' @param .rows_per_prompt Integer scalar, or `Inf`. Number of rows packed into a
-#'   single generative request. The default, `1`, sends one request per row (the
-#'   historical behavior). When greater than `1`, rows are grouped and sent in
-#'   one call wrapped in numbered `<row_1>...</row_1>` tags (see *Row batching*
-#'   below); `Inf` sends all rows at once. Works in generative, tag, and
-#'   structured modes; not applicable to embedding configurations.
-#' @param .rowpack_payload One of `c("user","system")`. Channel to which the
-#'   `<row_i>` data block is appended when batching. The default `"user"` keeps a
-#'   static system prompt cacheable; the imperative instruction is always placed
-#'   in the system message.
-#' @param .rowpack_recovery How to handle rows a batched call leaves unresolved.
-#'   One of `"halve_recursive"` (default), `"halve_once"`, `"singletons"`,
-#'   `"retry_same"`, or `"none"`; see [llm_fn()] for the precise meaning of each.
-#' @param ... Passed to the underlying calls: [call_llm_broadcast()] in
-#'   generative mode, [get_batched_embeddings()] in embedding mode.
+#' @param .before,.after Column positions for the results. Use names or
+#'   selection helpers as in [dplyr::relocate].
+#' @param .return The columns to add for text replies. The default
+#'   `"columns"` adds the reply and diagnostics. `"text"` adds the reply column.
+#'   `"object"` adds a list-column of [llmr_response] objects named
+#'   `<output>_obj`. It requires `.rows_per_prompt = 1` for text replies.
+#'   For JSON or tags, LLMR adds parsed columns and warns if you request
+#'   a value other than `"columns"`.
+#' @param .na_action `"send"` replaces missing values with empty strings.
+#'   `"skip"` leaves a missing answer with `<output>_finish = "skipped"`
+#'   in columns mode. `"error"` stops before sending. For JSON and tags,
+#'   use `"send"` or `"error"`.
+#' @param .structured Set to `TRUE` to request and parse JSON as in
+#'   [llm_mutate_structured()]. The default is `FALSE`.
+#' @param .schema A JSON Schema as an R list. With `.structured = TRUE`,
+#'   LLMR requests the format the provider supports and checks the schema
+#'   locally with jsonvalidate. See [enable_structured_output()].
+#' @param .fields A character vector of fields to extract from JSON or tag
+#'   replies. JSON fields can use nested paths such as `"user.name"` or
+#'   `"/data/items/0"`. The default `NULL` extracts the top-level properties
+#'   from `.schema` or all requested tags. Use `FALSE` to skip field extraction.
+#' @param .tags XML-like tag names to request and parse, such as
+#'   `c("age", "job")`. LLMR adds `tags_ok` and `tags_data`.
+#'   Use `.fields` to control which tags get their own columns.
+#' @param .rows_per_prompt Number of rows to group in one chat request.
+#'   Use a whole number or `Inf`. Embeddings and file attachments require
+#'   the default of `1`. Use `Inf` to group all rows in the first request.
+#' @param .rowpack_payload Put numbered rows in the user message
+#'   (the default) or the system message.
+#' @param .rowpack_recovery How LLMR handles rows it could not resolve from a
+#'   grouped request. See [llm_fn()] for the choices and the default.
+#' @param .labels Allowed answers for a free-text reply. Character labels give
+#'   a factor in the order supplied. Numeric labels give numbers. An ordered
+#'   factor retains its order. Write the choices in the message yourself.
+#'   Use [llm_preview()] to check that each choice appears. Use a schema
+#'   enum for a JSON field. Use `.labels` for free-text chat replies without
+#'   `.structured` or `.tags`.
+#' @param ... Arguments for [call_llm_broadcast()] with chat models or
+#'   [get_batched_embeddings()] with embedding models.
 #'
 #' @details
-#' - **Multi-column injection:** templating is NA-safe (`NA` -> empty string).
-#' - **Multi-turn templating:** supply `.messages = c(system=..., user=..., file=...)`.
-#'   Duplicate role names are allowed (e.g., two `user` turns).
-#' - **Generative mode:** one request per row via [call_llm_broadcast()].
-#' - **Parallelism:** calls [call_llm_broadcast()], which uses
-#'   [call_llm_robust()] under the hood. If no future plan is active,
-#'   workers are auto-configured; call [setup_llm_parallel()] to set worker
-#'   count explicitly.
-#' - **Embedding mode:** the per-row text is embedded via [get_batched_embeddings()].
-#'   Result expands to numeric columns named `paste0(<output>, 1:N)`. If all rows
-#'   fail to embed, a single `<output>1` column of `NA` is returned.
-#' - Diagnostic columns use suffixes: `_finish`, `_sent`, `_rec`, `_tot`, `_reason`, `_ok`, `_err`, `_id`, `_status`, `_ecode`, `_param`, `_t`.
-#' - **Row packing:** with `.rows_per_prompt > 1`, three further columns are added
-#'   (`_rowpack`, `_rpn`, `_rpi`: the row-pack identifier, the size of the
-#'   resolving call, and the within-call position). They appear only when packing
-#'   actually groups rows, so the default schema is unchanged at `.rows_per_prompt = 1`.
+#' - Templates can name several columns. A message vector can repeat a
+#'   role, for example to supply two user turns.
+#' - By default [call_llm_broadcast()] sends one request per row with
+#'   retries through [call_llm_robust()]. See [setup_llm_parallel()] to
+#'   set a worker count.
+#' - [get_batched_embeddings()] turns each row's text into a vector.
+#'   LLMR numbers the columns from `<output>1`. If every row is skipped,
+#'   `<output>1` contains `NA`. If no batch yields a usable vector,
+#'   [get_batched_embeddings()] stops.
+#' - Diagnostic columns use the suffixes `_finish`, `_sent`, `_rec`, `_tot`,
+#'   `_reason`, `_cached`, `_ok`, `_err`, `_id`, `_status`, `_ecode`, `_param`, `_t`.
+#' - With `.return = "columns"`, LLMR adds `_rowpack`, `_rpn` and `_rpi`
+#'   suffixes if a request resolves at least one row in a group of several
+#'   rows. These columns give the request ID, group size and position of
+#'   the row within the group.
 #'
-#' @return `.data` with the new column(s) appended.
+#' @return The input frame with output columns and a small `llmr_run`
+#'   attribute for [report()]. With `.labels`, `<output>` holds the matched
+#'   label or `NA` and `<output>_raw` holds the reply. For grouped rows,
+#'   `<output>_raw` keeps the exact text between the row tags. These columns
+#'   also accompany object results. In columns mode, `<output>_ok` marks a
+#'   successful call even when the reply matches no label.
 #'
-#' @section Row batching:
-#' With `.rows_per_prompt > 1`, several rows travel in one generative request. LLMR
-#' wraps each row's prompt in a numbered tag, `<row_1>...</row_1>`,
-#' `<row_2>...</row_2>`, and so on, appends that block to the message (see
-#' `.rowpack_payload`), and instructs the model to answer each item inside a
-#' matching numbered tag; the reply is split back into rows by those numbers.
-#' This also composes with `.tags` (each `<row_i>` then wraps the requested field
-#' tags) and with `.structured = TRUE` (rows are returned as one JSON object
-#' `{"results":[{"row":i, ...}]}`, de-multiplexed by the integer `row` field; a
-#' one-time warning notes that this relies on the model honoring the protocol
-#' and that strict provider-side schema validation is replaced by local parsing).
-#' Batching is most useful with capable models at `temperature = 0` and is a net
-#' loss when the model ignores the wrapping. Dropped, reordered, duplicated, or
-#' truncated rows are detected and re-issued per `.rowpack_recovery`; token counts
-#' are reported once per batch so that summing token columns stays correct.
+#' @section How label-match-v1 compares replies:
+#' LLMR compares the entire reply with each label. It applies these steps
+#' to both strings in order.
+#' \enumerate{
+#'   \item Remove invisible format characters (U+200B to U+200F, U+202A to
+#'     U+202E, U+2060 to U+2069, U+FEFF, U+061C and U+00AD), Arabic tatweel,
+#'     and vowel marks U+064B to U+0652 and U+0670.
+#'   \item Remove all whitespace, including nonbreaking spaces.
+#'   \item Map Arabic Yeh and Alef Maksura to Persian Yeh and Arabic Kaf
+#'     to Keheh. Map Persian and Arabic-Indic digits to ASCII digits.
+#'   \item Strip quotes, guillemets, backticks, asterisks, underscores,
+#'     brackets and parentheses from both ends. Strip full stops (period,
+#'     U+06D4, U+3002 and U+0964) from the right. Repeat until neither end
+#'     changes. Question marks stay in place.
+#'   \item Convert the result to lowercase with [base::tolower()].
+#' }
+#' LLMR does no Unicode normalization. Empty or duplicate keys cause an
+#' error. A numeric label accepts a plain decimal number of equal value,
+#' with an optional sign. For example, `"1.0"` matches the number 1.
+#' The replies `"1 kg"` and `"1?"` remain unmatched.
+#'
+#' @section Row packing:
+#' See [llm_fn()] for the numbering and recovery rules. You can use a
+#' shared system message. Grouped requests require user text without
+#' files or assistant turns. For JSON, use `prompt` and name the fields in
+#' the message. LLMR warns when it uses this format and asks for one object
+#' with a `results` array indexed by `row`. By default, it checks each answer
+#' locally when you supply a schema.
 #'
 #' @section Shorthand:
 #' You can supply the output column and prompt in one argument:
@@ -475,14 +428,21 @@ llm_fn <- function(x,
 #' }
 #'
 #' @section Structured modes:
-#' - `.structured = TRUE` delegates to [llm_mutate_structured()] for JSON.
-#' - `.tags` delegates to [llm_mutate_tags()] for XML-like tags.
+#' - `.structured = TRUE` requests JSON as in [llm_mutate_structured()].
+#' - `.tags` requests XML-like tags as in [llm_mutate_tags()].
 #' If both are supplied, `.structured` takes precedence.
 #'
 #' @seealso [llm_fn()], [llm_mutate_structured()], [llm_mutate_tags()],
 #'   [llm_parse_structured_col()], [llm_parse_tags_col()],
 #'   [call_llm_broadcast()], [setup_llm_parallel()]
 #' @examples
+#' # An offline provider returns each example reply as written.
+#' call_llm.echo <- function(config, messages, verbose = FALSE) messages[[1]]
+#' df <- data.frame(reply = c("Yes.", "no", "Yes?"))
+#' coded <- llm_mutate(df, vote, "{reply}", .config = llm_config("echo", "demo"),
+#'                     .labels = c("Yes", "No"), max_workers = 1)
+#' coded[c("vote", "vote_raw", "vote_ok")]
+#'
 #' \dontrun{
 #' library(dplyr)
 #'
@@ -524,7 +484,7 @@ llm_fn <- function(x,
 #'   llm_mutate(
 #'     vision_desc,
 #'     .messages = c(user = "{prompt}", file = "{img}"),
-#'     .config = llm_config("openai","gpt-4.1-mini")
+#'     .config = llm_config("openai","gpt-6-luna")
 #'   )
 #'
 #' # Embeddings: output name becomes the prefix of embedding columns
@@ -606,309 +566,245 @@ llm_mutate <- function(.data,
                        .rowpack_payload = c("user", "system"),
                        .rowpack_recovery = c("halve_recursive", "halve_once",
                                            "singletons", "retry_same", "none"),
-                       ...) {
-
+                       ..., .labels = NULL) {
   stopifnot(inherits(.config, "llm_config"))
-  roles_allowed <- c("system", "user", "assistant", "file")
   .na_action <- match.arg(.na_action)
   .ret_requested <- match.arg(.return)
   .batched <- .validate_rows_per_prompt(.rows_per_prompt)
   .rowpack_payload  <- match.arg(.rowpack_payload)
   .rowpack_recovery <- match.arg(.rowpack_recovery)
-  if (.batched) .assert_batch_not_embedding(.config)
 
-  out_missing <- missing(output)  # shorthand may supply it; final check happens later
-  # Resolve .before/.after to column name(s) once, here at the boundary, then pass
-  # the resolved names (never the raw tidyselect promise) through every path and
-  # delegation. See .llm_reloc_name(): this avoids both the is.null()-forces-a-
-  # bare-symbol crash and the fragility of forwarding a quosure through verbs.
   before_name <- .llm_reloc_name(rlang::enquo(.before), .data)
   after_name  <- .llm_reloc_name(rlang::enquo(.after), .data)
 
   dots <- rlang::dots_list(...)
 
-  # Shorthand: llm_mutate(.data, newcol = "<prompt>") or newcol = c(system=..., user=...)
-  if (out_missing && is.null(prompt) && is.null(.messages)) {
-    nm <- names(dots)
-    if (length(dots) && !is.null(nm)) {
-      cand <- which(nzchar(nm) & vapply(dots, function(v) is.character(v) && length(v) >= 1L, logical(1)))
-      if (length(cand) >= 1L) {
-        j <- cand[1]
-        output <- rlang::sym(nm[[j]])
-        if (is.null(names(dots[[j]]))) {
-          prompt <- as.character(dots[[j]])[1]
-        } else {
-          .messages <- dots[[j]]
-          bad <- setdiff(unique(names(.messages)), roles_allowed)
-          if (length(bad)) {
-            stop("Unsupported roles in shorthand mapping: ", paste(bad, collapse = ", "))
-          }
-        }
-        dots[[j]] <- NULL  # consume the mapping; remaining dots are pass-through
+  if (missing(output)) {
+    nm <- if (is.null(prompt) && is.null(.messages)) .llm_shorthand_name(dots)
+    if (is.null(nm)) {
+      stop("llm_mutate() requires an output column name, e.g. llm_mutate(score, ...) or use the shorthand llm_mutate(score = '<prompt>', ...).")
+    }
+    mapping <- dots[[nm]]
+    dots[[nm]] <- NULL
+    if (is.null(names(mapping))) {
+      prompt <- as.character(mapping)[1L]
+    } else {
+      .messages <- mapping
+      bad <- setdiff(names(.messages), .llmr_roles_allowed)
+      if (length(bad)) {
+        stop("Unsupported roles in shorthand mapping: ", paste(bad, collapse = ", "))
       }
     }
-  }
-
-  if (out_missing && missing(output)) {
-    stop("llm_mutate() requires an output column name, e.g. llm_mutate(score, ...) or use the shorthand llm_mutate(score = '<prompt>', ...).")
+  } else {
+    nm <- rlang::as_name(rlang::enquo(output))
   }
 
   if (!is.data.frame(.data)) stop("`.data` must be a data.frame or tibble; got: ", paste(class(.data), collapse = "/"))
 
-  # NA policy: detect rows whose templates reference missing values before any
-  # API call is made.
-  na_rows <- if (.na_action != "send") .llm_na_rows(.data, prompt, .messages) else rep(FALSE, nrow(.data))
-  if (.na_action == "error" && any(na_rows)) {
-    stop("Rows with NA in their prompt template: ",
-         paste(utils::head(which(na_rows), 10L), collapse = ", "),
-         if (sum(na_rows) > 10L) " ..." else "",
-         ". Use .na_action = \"skip\" or clean the data first.", call. = FALSE)
+  parsed <- isTRUE(.structured) || !is.null(.tags)
+  address <- identical(.config$provider, "llamacpp") && is.null(.config$model_params$api_url) &&
+    grepl("/", .config$model, fixed = TRUE)
+  embedding <- .is_embedding_config(.config)
+  if (address || (.batched && parsed) || embedding) {
+    keep <- if (.na_action == "send") rep(TRUE, nrow(.data))
+            else !.llm_na_rows(.data, prompt, .messages)
+    if (.na_action == "error") .llm_check_missing(keep)
+    if (address && any(keep)) {
+      .config <- .llmr_local_config(.config)
+      embedding <- .is_embedding_config(.config)
+    }
   }
-  if (.na_action == "skip" && (isTRUE(.structured) || !is.null(.tags))) {
+  if (.batched) .assert_batch_not_embedding(.config)
+  if (!is.null(.labels) && (parsed || embedding)) {
+    stop("Use `.labels` for free text only. For a JSON field, set an enum in `.schema`.",
+         call. = FALSE)
+  }
+  if (parsed && .na_action == "skip") {
     stop("`.na_action = \"skip\"` is not supported together with `.structured` or `.tags`; ",
          "use \"error\" or filter the rows first.", call. = FALSE)
   }
-  keep <- !na_rows
-
-  # If .structured = TRUE, delegate to llm_mutate_structured
-  if (isTRUE(.structured)) {
-    if (!identical(.ret_requested, "columns")) {
-      warning("`.return` is ignored when `.structured = TRUE`; parsed columns are returned.",
-              call. = FALSE)
-    }
-    args <- list(
-      .data = .data,
-      prompt = prompt,
-      .messages = .messages,
-      .config = .config,
-      .system_prompt = .system_prompt,
-      .schema = .schema,
-      .fields = .fields,
-      .rows_per_prompt = .rows_per_prompt,
-      .rowpack_payload = .rowpack_payload,
-      .rowpack_recovery = .rowpack_recovery
-    )
-    # pass resolved names (NULL removes the entry, so the delegate keeps its
-    # default; the delegate re-resolves the name idempotently)
-    args$.before <- before_name
-    args$.after  <- after_name
-
-    if (out_missing) {
-      # Shorthand set `output` to a symbol earlier
-      args$output <- output
-      return(do.call(llm_mutate_structured, c(args, dots)))
-    } else {
-      # User supplied `output`; capture as symbol
-      args$output <- rlang::ensym(output)
-      return(do.call(llm_mutate_structured, c(args, dots)))
-    }
+  if (parsed && .ret_requested != "columns") {
+    warning(if (isTRUE(.structured))
+      "`.return` is ignored when `.structured = TRUE`; parsed columns are returned."
+      else "`.return` is ignored when `.tags` is supplied; parsed columns are returned.",
+      call. = FALSE)
+    .ret_requested <- "columns"
   }
 
-  if (!is.null(.tags)) {
-    if (!identical(.ret_requested, "columns")) {
-      warning("`.return` is ignored when `.tags` is supplied; parsed columns are returned.",
-              call. = FALSE)
+  if (.batched && parsed) {
+    args <- list(.data = .data, output = rlang::sym(nm), prompt = prompt,
+                 .messages = .messages, .config = .config, .system_prompt = .system_prompt,
+                 .before = before_name, .after = after_name, .fields = .fields,
+                 .rows_per_prompt = .rows_per_prompt, .rowpack_payload = .rowpack_payload,
+                 .rowpack_recovery = .rowpack_recovery)
+    if (isTRUE(.structured)) {
+      args$.schema <- .schema
+      return(do.call(llm_mutate_structured, c(args, dots)))
     }
-    args <- list(
-      .data = .data,
-      prompt = prompt,
-      .messages = .messages,
-      .config = .config,
-      .system_prompt = .system_prompt,
-      .tags = .tags,
-      .fields = .fields,
-      .rows_per_prompt = .rows_per_prompt,
-      .rowpack_payload = .rowpack_payload,
-      .rowpack_recovery = .rowpack_recovery
-    )
-    # pass resolved names (NULL removes the entry, so the delegate keeps its
-    # default; the delegate re-resolves the name idempotently)
-    args$.before <- before_name
-    args$.after  <- after_name
-
-    args$output <- if (out_missing) output else rlang::ensym(output)
+    args$.tags <- .tags
     return(do.call(llm_mutate_tags, c(args, dots)))
   }
 
-  # -- helpers (local) -------------------------------------------------------
-  # The per-row rendering lives in .llm_build_messages_df()/.llm_eval_messages_one_row()
-  # (R/render_messages.R) so that llm_fn(), llm_mutate(), and llm_preview() share
-  # one source of truth and can never drift. These thin locals preserve the call
-  # sites below (the embedding branch still calls eval_messages_one_row()).
-  eval_messages_one_row <- .llm_eval_messages_one_row
-
-  build_generative_messages <- function(df, prompt, .messages, .system_prompt) {
-    .llm_build_messages_df(df, prompt, .messages, .system_prompt,
-                           roles_allowed = roles_allowed)
+  if (embedding) {
+    texts <- .llm_embedding_text(.data, prompt, .messages)
+    mat <- do.call(.llm_embed_rows, c(list(texts = texts, keep = keep, config = .config), dots))
+    if (!is.matrix(mat) || !ncol(mat)) mat <- matrix(NA_real_, nrow(.data), 1L)
+    colnames(mat) <- paste0(nm, seq_len(ncol(mat)))
+    added <- tibble::as_tibble(as.data.frame(mat, stringsAsFactors = FALSE))
+    out <- dplyr::bind_cols(.llm_drop_clobbered(.data, names(added)), added)
+    out <- .llm_relocate_added(out, names(added), before_name, after_name)
+    return(.llm_record_run(out, .data, nm, .config, NULL, prompt, .messages, .system_prompt))
   }
 
-  pick_embed_text <- function(named_vec) {
-    nm <- names(named_vec) %||% rep("user", length(named_vec))
-    if (any(nm == "user")) {
-      tail(named_vec[nm == "user"], 1)
-    } else {
-      paste(named_vec[nm != "file"], collapse = "\n\n")
-    }
+  .llm_run_rows(.data, nm, prompt, .messages, .config, .system_prompt, dots,
+                .structured, .schema, .fields, .tags, .labels,
+                before = before_name, after = after_name, ret = .ret_requested,
+                na_action = .na_action, rows_per_prompt = .rows_per_prompt,
+                payload = .rowpack_payload, recovery = .rowpack_recovery)
+}
+
+# Embed the last user turn. Without one, combine the non-file text.
+.llm_embedding_text <- function(data, prompt, .messages) {
+  if (is.null(.messages)) {
+    if (is.null(prompt)) stop("For embeddings, provide 'prompt' or '.messages' that yields a user text.")
+    return(.llm_glue_rows(data, prompt, nrow(data)))
   }
-  # -------------------------------------------------------------------------
+  stopifnot(is.character(.messages), length(.messages) > 0)
+  roles <- names(.messages) %||% rep("user", length(.messages))
+  bad <- setdiff(roles, .llmr_roles_allowed)
+  if (length(bad)) stop(sprintf("Unsupported roles in .messages: %s", paste(bad, collapse = ", ")))
+  vapply(seq_len(nrow(data)), function(i) {
+    msg <- .llm_eval_messages_one_row(data[i, , drop = FALSE], .messages)
+    if ("user" %in% roles) as.character(tail(msg[roles == "user"], 1L))
+    else paste(msg[roles != "file"], collapse = "\n\n")
+  }, "")
+}
 
-  # ---- Embedding branch ----------------------------------------------------
-  if (.is_embedding_config(.config)) {
+.llm_check_missing <- function(keep) {
+  if (all(keep)) return(invisible(NULL))
+  stop("Rows with NA in their prompt template: ",
+       paste(utils::head(which(!keep), 10L), collapse = ", "),
+       if (sum(!keep) > 10L) " ..." else "",
+       ". Use .na_action = \"skip\" or clean the data first.", call. = FALSE)
+}
 
-    user_txt <- if (!is.null(.messages)) {
-      stopifnot(is.character(.messages), length(.messages) > 0)
-      if (is.null(names(.messages))) names(.messages) <- rep("user", length(.messages))
-      bad <- setdiff(unique(names(.messages)), roles_allowed)
-      if (length(bad)) {
-        stop(sprintf("Unsupported roles in .messages: %s",
-                     paste(bad, collapse = ", ")))
-      }
-      vapply(seq_len(nrow(.data)), function(i) {
-        row_msg <- eval_messages_one_row(.data[i, , drop = FALSE], .messages)
-        as.character(pick_embed_text(row_msg))
-      }, FUN.VALUE = character(1))
-    } else {
-      if (is.null(prompt)) stop("For embeddings, provide 'prompt' or '.messages' that yields a user text.")
-      .llm_glue_rows(.data, prompt, nrow(.data))
-    }
-
-    emb_mat <- do.call(
-      get_batched_embeddings,
-      c(list(texts = user_txt[keep], embed_config = .config), dots)
-    )
-    if (!all(keep) && !is.null(emb_mat)) {
-      full <- matrix(NA_real_, nrow = nrow(.data), ncol = ncol(emb_mat),
-                     dimnames = list(NULL, colnames(emb_mat)))
-      full[which(keep), ] <- emb_mat
-      emb_mat <- full
-    }
-
-    # Determine prefix
-    out_q  <- rlang::enquo(output)
-    col_prefix <- rlang::as_name(out_q)
-
-    # Robust fallback if all embeddings failed
-    if (is.null(emb_mat)) {
-      emb_mat <- matrix(NA_real_, nrow = nrow(.data), ncol = 1)
-    }
-
-    if (is.matrix(emb_mat) && ncol(emb_mat) > 0) {
-      colnames(emb_mat) <- paste0(col_prefix, seq_len(ncol(emb_mat)))
-    } else {
-      # Ensure at least one column exists
-      emb_mat <- matrix(NA_real_, nrow = nrow(.data), ncol = 1)
-      colnames(emb_mat) <- paste0(col_prefix, 1L)
-    }
-
-    emb_df <- tibble::as_tibble(as.data.frame(emb_mat, stringsAsFactors = FALSE))
-
-    res <- dplyr::bind_cols(
-      .llm_drop_clobbered(.data, names(emb_df), context = "llm_mutate()"),
-      emb_df
-    )
-
-    res <- .llm_relocate_added(res, names(emb_df), before_name, after_name)
-    return(res)
-  }
-  # -------------------------------------------------------------------------
-
-  # ---- Generative branch ---------------------------------------------------
-  if (!is.null(.messages) && !is.null(prompt)) {
+# Render before repeating so expressions see the original rows on every draw.
+.llm_run_rows <- function(data, nm, prompt, messages, config, system, dots,
+                          structured, schema, fields, tags, labels,
+                          times = 1L, before = NULL, after = NULL, ret = "columns",
+                          na_action = "send", rows_per_prompt = 1L,
+                          payload = "user", recovery = "halve_recursive") {
+  if (!is.null(messages) && !is.null(prompt)) {
     warning("Both '.messages' and 'prompt' supplied; 'prompt' will be ignored.")
+    prompt <- NULL
   }
+  structured <- isTRUE(structured)
+  if (structured) tags <- NULL
+  keys <- .llm_label_keys(labels)
+  added <- character()
+  templates <- list(.messages = messages, .system_prompt = system)
+  if (structured) {
+    config <- enable_structured_output(config, schema)
+    validate <- dots[[".validate_local"]] %||% TRUE
+    dots$.validate_local <- NULL
+    if (is.null(fields) && !is.null(schema)) fields <- .auto_fields_from_schema(schema)
+  } else if (!is.null(tags)) {
+    tags <- .validate_tags(tags)
+    templates <- .add_tag_prompt(messages, system, tags)
+    added <- .tag_prompt(tags)
+    fields <- fields %||% tags
+  }
+  msgs <- .llm_build_messages_df(data, prompt, templates$.messages, templates$.system_prompt,
+                                  .na = if (na_action == "send") "" else NULL)
+  n <- nrow(data)
+  keep <- if (na_action == "send") rep(TRUE, n) else !vapply(msgs, anyNA, NA)
+  if (na_action == "error") .llm_check_missing(keep)
 
-  msgs <- build_generative_messages(.data, prompt, .messages, .system_prompt)
-
-  .ret <- .ret_requested
-  out_sym <- rlang::enquo(output)
-  n_rows <- nrow(.data)
-
-  if (.batched) {
-    if (.ret == "object")
-      stop(".return = \"object\" is not supported with .rows_per_prompt > 1.",
-           call. = FALSE)
+  if (rows_per_prompt > 1L) {
+    if (ret == "object") {
+      stop(".return = \"object\" is not supported with .rows_per_prompt > 1.", call. = FALSE)
+    }
     .assert_batchable(msgs)
-    # extract one shared system prompt and one user text per row
-    sys_shared <- {
-      m1 <- msgs[[1]]
-      if (!is.null(names(m1)) && "system" %in% names(m1))
-        unname(m1[names(m1) == "system"][[1]]) else .system_prompt
-    }
-    per_row <- vapply(msgs, function(m) {
-      if (is.null(names(m))) as.character(m)[1]
-      else paste(unname(m[names(m) == "user"]), collapse = "\n\n")
-    }, character(1))
+    shared <- .rowpack_system(msgs, system)
+    user <- .rowpack_text(msgs)
+    packed <- .run_batched(config, user[keep], shared, mode = "plain",
+                           rows_per_prompt = rows_per_prompt, rowpack_payload = payload,
+                           rowpack_recovery = recovery, dots = dots, record = TRUE,
+                           preserve_raw = !is.null(labels))
+    res <- packed$rows
+    added <- union(added, packed$instructions)
+  } else if (times == 1L) {
+    res <- do.call(call_llm_broadcast, c(list(config = config, messages = msgs[keep]), dots))
+  } else {
+    experiments <- tibble::tibble(
+      .rep = rep(seq_len(times), each = n), .row = rep(seq_len(n), times),
+      config = rep(list(config), n * times), messages = rep(msgs, times)
+    )
+    res <- do.call(call_llm_par, c(list(experiments), dots))
+    res <- res[order(res$.rep, res$.row), , drop = FALSE]
+  }
+  if (times == 1L) res <- .llm_complete_rows(res, keep)
 
-    res <- .run_batched(
-      config = .config, per_row_texts = per_row[keep], system_text = sys_shared,
-      mode = "plain", rows_per_prompt = .rows_per_prompt, rowpack_payload = .rowpack_payload,
-      rowpack_recovery = .rowpack_recovery, dots = dots)
-    res <- .llm_expand_skipped(res, keep, n_rows)
-    .llm_outcome_note(res)
+  raw <- ifelse(res$success %in% TRUE, res$response_text, NA_character_)
+  if (!is.null(labels)) raw <- as.character(raw)
+  value <- if (is.null(labels)) raw else .llm_match_labels(raw, labels, keys)
+  unmatched <- if (!is.null(labels)) sum(res$success %in% TRUE & is.na(value)) else NA_integer_
 
-    base_text <- ifelse(res$success %in% TRUE, res$response_text, NA_character_)
-    if (.ret == "text") {
-      return(.llm_relocate_added(
-        dplyr::mutate(.data, !!out_sym := base_text),
-        rlang::as_name(out_sym), before_name, after_name))
+  source <- nm
+  if (times > 1L) {
+    # Parse fields on their own so a source column cannot rename a field.
+    if (structured || !is.null(tags)) {
+      source <- ".reply"
+      out <- tibble::tibble(!!source := raw)
     }
-    return(.assemble_mutate_columns(.data, res, out_sym, before_name, after_name))
+  } else if (ret == "columns") {
+    out <- .assemble_mutate_columns(data, res, rlang::sym(nm), before, after,
+                                    value = value, raw = if (!is.null(labels)) raw)
+  } else {
+    cols <- list()
+    if (ret == "text" || !is.null(labels)) cols[[nm]] <- value
+    if (!is.null(labels)) cols[[paste0(nm, "_raw")]] <- raw
+    if (ret == "object") {
+      cols[[paste0(nm, "_obj")]] <- lapply(seq_len(n), function(i) {
+        if (isTRUE(res$success[i])) res$response[[i]] else NA
+      })
+    }
+    out <- .llm_relocate_added(dplyr::mutate(data, !!!cols), names(cols), before, after)
   }
 
-  res <- do.call(
-    call_llm_broadcast,
-    c(list(config = .config, messages = msgs[keep]), dots)
-  )
-  res <- .llm_expand_skipped(res, keep, n_rows)
-  .llm_outcome_note(res)
-
-  base_text <- ifelse(res$success %in% TRUE, res$response_text, NA_character_)
-
-  if (.ret == "text") {
-    return(.llm_relocate_added(
-      dplyr::mutate(.data, !!out_sym := base_text),
-      rlang::as_name(out_sym), before_name, after_name))
+  prefix <- if (times > 1L) ".field." else ""
+  if (structured) {
+    out <- .llm_parse_fields(out, source, fields, schema, validate, prefix)
+  } else if (!is.null(tags)) {
+    out <- llm_parse_tags_col(out, tags, tags_col = source, fields = fields, prefix = prefix)
   }
 
-  if (.ret == "object") {
-    col_name <- paste0(rlang::as_name(out_sym), "_obj")
-    objs <- vector("list", nrow(res))
-    for (i in seq_len(nrow(res))) {
-      objs[[i]] <- if (isTRUE(res$success[i])) res$response[[i]] else NA
+  if (times > 1L) {
+    if ((structured || !is.null(tags)) && length(fields) && !identical(fields, FALSE)) {
+      # Keep user fields separate from parsing and validation diagnostics.
+      dest <- names(fields) %||% fields
+      values <- out[paste0(prefix, dest)]
+      names(values) <- dest
+      # Replicate columns have no separate validation flag.
+      if (structured && !is.null(schema) && isTRUE(validate)) {
+        invalid <- which(!out$structured_valid)
+        if (length(invalid)) {
+          for (field in names(values)) values[[field]][invalid] <- NA
+        }
+      }
+    } else {
+      values <- stats::setNames(list(value), nm)
+      if (!is.null(labels)) values[[paste0(nm, "_raw")]] <- raw
     }
-    return(.llm_relocate_added(
-      dplyr::mutate(.data, !!col_name := objs),
-      col_name, before_name, after_name))
+    out <- data
+    for (field in names(values)) {
+      for (i in seq_len(times)) {
+        idx <- (i - 1L) * n + seq_len(n)
+        out[[paste0(field, "_", i)]] <- values[[field]][idx]
+      }
+    }
   }
-
-
-  added <- tibble::tibble(
-    !!rlang::as_name(out_sym)              := base_text,
-    !!paste0(rlang::as_name(out_sym), "_finish")  := res$finish_reason,
-    !!paste0(rlang::as_name(out_sym), "_sent")    := res$sent_tokens,
-    !!paste0(rlang::as_name(out_sym), "_rec")     := res$rec_tokens,
-    !!paste0(rlang::as_name(out_sym), "_tot")     := res$total_tokens,
-    !!paste0(rlang::as_name(out_sym), "_reason")  := res$reasoning_tokens,
-    !!paste0(rlang::as_name(out_sym), "_cached")  := if ("cached_tokens" %in% names(res)) res$cached_tokens else rep(NA_integer_, nrow(res)),
-    !!paste0(rlang::as_name(out_sym), "_ok")      := res$success,
-    !!paste0(rlang::as_name(out_sym), "_err")     := res$error_message,
-    !!paste0(rlang::as_name(out_sym), "_id")      := res$response_id,
-    !!paste0(rlang::as_name(out_sym), "_status") := res$status_code,
-    !!paste0(rlang::as_name(out_sym), "_ecode")  := res$error_code,
-    !!paste0(rlang::as_name(out_sym), "_param")  := res$bad_param,
-    !!paste0(rlang::as_name(out_sym), "_t")       := res$duration
-  )
-
-  # mutate semantics: an existing column with the output's name is replaced
-  # (with a notice) instead of letting bind_cols() rename both copies.
-  res_df <- dplyr::bind_cols(
-    .llm_drop_clobbered(.data, names(added), context = "llm_mutate()"),
-    added
-  )
-
-  # Append by default (dplyr::mutate semantics), or relocate to the resolved
-  # .before/.after. With both absent, dplyr::relocate() would move the generated
-  # columns to the FRONT, so .llm_relocate_added() returns the appended frame
-  # untouched in that case.
-  return(.llm_relocate_added(res_df, names(added), before_name, after_name))
+  calls <- if (rows_per_prompt > 1L) packed$calls else res
+  .llm_record_run(out, data, nm, config, calls, prompt, messages, system,
+                  added, labels, unmatched)
 }

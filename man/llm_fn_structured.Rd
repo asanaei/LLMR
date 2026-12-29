@@ -21,62 +21,61 @@ llm_fn_structured(
 )
 }
 \arguments{
-\item{x}{A character vector \emph{or} a data.frame/tibble.}
+\item{x}{A character vector, data frame, or tibble.}
 
-\item{prompt}{A glue template string. With a data-frame you may reference
-columns (\code{{col}}); with a vector the placeholder is \code{{x}}.}
+\item{prompt}{A glue template string. For a data frame, use column names
+(\code{{col}}); for a vector, use \code{{x}}.}
 
 \item{.config}{An \link{llm_config} object.}
 
 \item{.system_prompt}{Optional system message (character scalar).}
 
-\item{...}{Passed unchanged to \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} (e.g. \code{tries},
-\code{progress}, \code{verbose}).}
+\item{...}{Arguments for \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} with chat models or
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} with embedding models.}
 
-\item{.schema}{Optional JSON Schema list; if \code{NULL}, only JSON object is enforced.}
+\item{.schema}{Optional JSON Schema. See \code{\link[=enable_structured_output]{enable_structured_output()}}
+for how each provider handles a missing schema.}
 
-\item{.fields}{Optional fields to hoist from parsed JSON (supports nested paths).}
+\item{.fields}{Optional fields to extract from parsed JSON. Supports nested
+paths.}
 
-\item{.local_only}{If TRUE, do not send schema to the provider (parse/validate locally).}
+\item{.local_only}{Set to \code{TRUE} to use \code{.config} as supplied when
+\code{.rows_per_prompt = 1}. The function uses \code{.schema} for local validation.}
 
-\item{.validate_local}{If TRUE and \code{.schema} provided, validate locally.}
+\item{.validate_local}{If TRUE and \code{.schema} is provided, validate locally.}
 
-\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of input elements packed
-into a single generative request. The default, \code{1}, sends one request per
-element (the historical behavior). When greater than \code{1}, elements are
-grouped and transmitted in one call wrapped in numbered
-\verb{<row_1>...</row_1>} tags (see \emph{Row batching} below); \code{Inf} sends all
-elements in a single call. Ignored for embedding configurations, which use
-\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} instead.}
+\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of input elements
+per generative request. The default, \code{1}, sends one request per element.
+Use \code{Inf} for one initial group. Embeddings require the default value.
+Use \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} for embedding batches.}
 
-\item{.rowpack_payload}{One of \code{c("user","system")}. Channel to which the
-\verb{<row_i>} data block is appended when batching. The imperative instruction
-is always placed in the system message; this argument controls only where
-the data goes. The default, \code{"user"}, keeps a static system prompt
-cacheable.}
+\item{.rowpack_payload}{Put the numbered rows in the user message
+(the default) or the system message.}
 
-\item{.rowpack_recovery}{How to handle rows that a batched call leaves
-unresolved (dropped, malformed, or truncated). One of:
+\item{.rowpack_recovery}{How to handle unresolved rows (dropped, malformed,
+or truncated) from a batched call. One of:
 \describe{
-\item{\code{"halve_recursive"}}{(default) re-issue the unresolved rows at half
-the batch size, recursing down to single rows.}
-\item{\code{"halve_once"}}{re-issue at half the batch size exactly once, then
-give up on any still-unresolved rows.}
-\item{\code{"singletons"}}{re-issue each unresolved row on its own.}
-\item{\code{"retry_same"}}{re-issue the failed batch once at the same size.}
+\item{\code{"halve_recursive"}}{The default resends unresolved rows in
+smaller groups as needed, down to single rows.}
+\item{\code{"halve_once"}}{Resend in smaller groups once.}
+\item{\code{"singletons"}}{resend each unresolved row separately.}
+\item{\code{"retry_same"}}{Retry the unresolved rows together once.}
 \item{\code{"none"}}{do not recover; unresolved rows are returned as \code{NA}.}
 }
-Recovery is bounded by an internal call budget so it always terminates.}
+With either halving method, LLMR normally halves the group size and
+rounds up. It can go straight to single rows, for example if the
+request exceeds the model's context limit. Recovery has a call limit.}
 }
 \value{
-A tibble: the \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} diagnostics plus the parsed
+A tibble with the diagnostic columns of \code{\link[=llm_fn]{llm_fn()}} and the parsed
 structured columns (\code{structured_ok}, \code{structured_data}, one column per
-hoisted field, and \code{structured_valid}/\code{structured_error} when \code{.schema} is
-validated locally).
+extracted field, and \code{structured_valid}/\code{structured_error} when \code{.schema}
+is validated locally).
 }
 \description{
-Schema-first variant of \code{\link[=llm_fn]{llm_fn()}}. It enables structured output on the config,
-calls the model via \code{\link[=call_llm_broadcast]{call_llm_broadcast()}}, parses JSON, and optionally validates.
+Enables structured output on the config, calls the model with
+\code{\link[=call_llm_broadcast]{call_llm_broadcast()}}, parses the JSON, and optionally validates it. This
+is a variant of \code{\link[=llm_fn]{llm_fn()}}.
 }
 \seealso{
 \code{\link[=llm_fn]{llm_fn()}}, \code{\link[=llm_mutate_structured]{llm_mutate_structured()}}, \code{\link[=enable_structured_output]{enable_structured_output()}},

@@ -2,33 +2,58 @@
 % Please edit documentation in R/LLM_parallel_utils.R
 \name{setup_llm_parallel}
 \alias{setup_llm_parallel}
-\title{Setup Parallel Environment for LLM Processing}
+\title{Set up workers for parallel LLM calls}
 \usage{
 setup_llm_parallel(workers = NULL, strategy = NULL, verbose = FALSE)
 }
 \arguments{
-\item{workers}{Integer. Number of workers to use. If NULL, auto-detects optimal number
-(availableCores - 1, capped at 8). If called as \code{setup_llm_parallel(4)},
-the single numeric positional argument is interpreted as \code{workers}.}
+\item{workers}{Number of workers to start. The default (\code{NULL}) uses
+the available core count as described below. Use
+\code{setup_llm_parallel(4)} to start four workers.}
 
-\item{strategy}{Character. The future strategy to use. Options: "multisession", "multicore", "sequential".
-If NULL (default), automatically chooses "multisession".}
+\item{strategy}{The default (\code{NULL}) selects \code{"multisession"}.
+Use \code{"multicore"} for forked processes on systems that support them.
+Use \code{"sequential"} to run one call at a time in the current R process.}
 
 \item{verbose}{Logical. If TRUE, prints setup information.}
 }
 \value{
-Invisibly returns the previous future plan.
+The future plan in effect before setup, invisibly.
 }
 \description{
-Convenience function to set up the future plan for optimal LLM parallel processing.
-Automatically detects system capabilities and sets appropriate defaults.
+\code{\link[=call_llm_par]{call_llm_par()}} uses these workers across calls until you change the
+strategy or call \code{\link[=reset_llm_parallel]{reset_llm_parallel()}}. Each request has its own
+\code{timeout} in \code{\link[=llm_config]{llm_config()}}, which defaults to 600 seconds.
 }
+\section{Workers and memory}{
+
+\code{\link[=call_llm_par]{call_llm_par()}} gives each worker one row at a time. Each worker is
+an R process. Calls to a hosted model spend most of their time waiting
+for the network, so you can safely run more workers than CPU cores if
+you have enough memory. On Linux, a multisession worker used about
+135 MiB of resident memory after a small request. Larger inputs and
+extra packages can raise that figure.
+
+LLMR defaults to one fewer worker than the number of available cores,
+with a minimum of eight. The minimum falls to one when a job scheduler,
+\verb{R CMD check}, or a setting such as \code{mc.cores} limits the core count.
+\code{\link[=call_llm_par]{call_llm_par()}} starts at most one worker per row by default. It runs
+each managed local model separately and uses one worker per server slot,
+up to the number of rows for that model.
+
+With the future package's default sequential strategy, LLMR starts
+temporary multisession workers. LLMR keeps a worker pool you set up with
+\code{\link[=setup_llm_parallel]{setup_llm_parallel()}} or \code{\link[future:plan]{future::plan()}}. Use
+\code{setup_llm_parallel(strategy = "sequential")} to run in the current
+R process.
+}
+
 \examples{
 # Two background workers, then back to sequential processing
 setup_llm_parallel(workers = 2, verbose = TRUE)
 reset_llm_parallel()
 
-# Sequential processing, for debugging
+# Run each call in this R session
 setup_llm_parallel(strategy = "sequential")
 reset_llm_parallel()
 }

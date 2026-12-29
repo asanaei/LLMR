@@ -23,128 +23,144 @@ llm_mutate(
   .rowpack_payload = c("user", "system"),
   .rowpack_recovery = c("halve_recursive", "halve_once", "singletons", "retry_same",
     "none"),
-  ...
+  ...,
+  .labels = NULL
 )
 }
 \arguments{
-\item{.data}{A data.frame / tibble.}
+\item{.data}{A data frame or tibble.}
 
-\item{output}{Unquoted name that becomes \strong{the new column} (generative) \emph{or}
-\strong{the prefix} for embedding columns. In shorthand form, omit this argument
+\item{output}{The unquoted name of the reply column or the prefix for
+embedding columns. To use the shorthand, omit this argument
 and pass \code{newcol = "<glue prompt>"} or
 \code{newcol = c(system = "...", user = "...")} through \code{...}.}
 
-\item{prompt}{Optional glue template string for a single user turn; reference
-any columns in \code{.data} (e.g. \code{"{id}. {question}\\nContext: {context}"}).
-Ignored if \code{.messages} is supplied.}
+\item{prompt}{A glue template for a single user turn. You can refer to
+columns in \code{.data} (e.g. \code{"{id}. {question}\\nContext: {context}"}).
+LLMR uses \code{.messages} if you supply both.}
 
-\item{.messages}{Optional \strong{named} character vector of glue templates to build
-a multi-turn message, using roles in \code{c("system","user","assistant","file")}.
-Values are glue templates evaluated per-row; all can reference multiple columns.
-For multimodal, use role \code{"file"} with a column containing a path template.}
+\item{.messages}{A character vector of glue templates for the conversation.
+Use role names from \code{c("system","user","assistant","file")}. LLMR treats
+unnamed entries as user messages. It fills the templates from each row.
+Use the role \code{"file"} for a template that gives a local file path.}
 
-\item{.config}{An \link{llm_config} object (generative or embedding).}
+\item{.config}{An \link{llm_config} object for chat or embeddings.}
 
 \item{.system_prompt}{Optional system message sent with every request when
 \code{.messages} does not include a \code{system} entry.}
 
-\item{.before, .after}{Standard \link[dplyr:relocate]{dplyr::relocate} helpers controlling where the
-generated column(s) are placed.}
+\item{.before, .after}{Column positions for the results. Use names or
+selection helpers as in \link[dplyr:relocate]{dplyr::relocate}.}
 
-\item{.return}{One of \code{c("columns","text","object")}. For generative mode,
-controls how results are added. \code{"columns"} (default) adds text plus
-diagnostic columns; \code{"text"} adds a single text column; \code{"object"} adds a
-list-column of \code{llmr_response} objects named \verb{<output>_obj}. Ignored (with
-a warning) when \code{.structured = TRUE} or \code{.tags} is supplied, which always
-return parsed columns.}
+\item{.return}{The columns to add for text replies. The default
+\code{"columns"} adds the reply and diagnostics. \code{"text"} adds the reply column.
+\code{"object"} adds a list-column of \link{llmr_response} objects named
+\verb{<output>_obj}. It requires \code{.rows_per_prompt = 1} for text replies.
+For JSON or tags, LLMR adds parsed columns and warns if you request
+a value other than \code{"columns"}.}
 
-\item{.na_action}{What to do with rows whose template references an \code{NA}
-value. \code{"send"} (default) renders \code{NA} as an empty string and sends the
-prompt anyway; \code{"skip"} does not call the API for those rows (the output
-column is \code{NA} and \code{finish_reason} is \code{"skipped"}); \code{"error"} stops before
-any call is made. With \code{.structured} or \code{.tags}, only \code{"send"} and
-\code{"error"} are available.}
+\item{.na_action}{\code{"send"} replaces missing values with empty strings.
+\code{"skip"} leaves a missing answer with \verb{<output>_finish = "skipped"}
+in columns mode. \code{"error"} stops before sending. For JSON and tags,
+use \code{"send"} or \code{"error"}.}
 
-\item{.structured}{Logical. If \code{TRUE}, enables structured JSON output with automatic
-parsing. When enabled, this is equivalent to calling \code{\link[=llm_mutate_structured]{llm_mutate_structured()}}.
-Default is \code{FALSE}.}
+\item{.structured}{Set to \code{TRUE} to request and parse JSON as in
+\code{\link[=llm_mutate_structured]{llm_mutate_structured()}}. The default is \code{FALSE}.}
 
-\item{.schema}{Optional JSON Schema (R list). When \code{.structured = TRUE}, this schema
-is sent to the provider for validation and used for local parsing. When \code{NULL},
-only JSON mode is enabled (no strict schema validation).}
+\item{.schema}{A JSON Schema as an R list. With \code{.structured = TRUE},
+LLMR requests the format the provider supports and checks the schema
+locally with jsonvalidate. See \code{\link[=enable_structured_output]{enable_structured_output()}}.}
 
-\item{.fields}{Optional character vector of fields to extract from parsed JSON
-or tag output. In JSON mode, supports nested paths (e.g., \code{"user.name"} or
-\code{"/data/items/0"}). When \code{NULL} and \code{.schema} is provided, auto-extracts all
-top-level schema properties. In tag mode, \code{NULL} extracts all \code{.tags}. Set
-to \code{FALSE} to skip field extraction entirely.}
+\item{.fields}{A character vector of fields to extract from JSON or tag
+replies. JSON fields can use nested paths such as \code{"user.name"} or
+\code{"/data/items/0"}. The default \code{NULL} extracts the top-level properties
+from \code{.schema} or all requested tags. Use \code{FALSE} to skip field extraction.}
 
-\item{.tags}{Optional character vector of XML-like tag names to request and parse,
-such as \code{c("age", "job")}. When supplied, \code{\link[=llm_mutate]{llm_mutate()}} delegates to
-\code{\link[=llm_mutate_tags]{llm_mutate_tags()}} and adds \code{tags_ok}, \code{tags_data}, and one column per tag
-unless \code{.fields = FALSE}.}
+\item{.tags}{XML-like tag names to request and parse, such as
+\code{c("age", "job")}. LLMR adds \code{tags_ok} and \code{tags_data}.
+Use \code{.fields} to control which tags get their own columns.}
 
-\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of rows packed into a
-single generative request. The default, \code{1}, sends one request per row (the
-historical behavior). When greater than \code{1}, rows are grouped and sent in
-one call wrapped in numbered \verb{<row_1>...</row_1>} tags (see \emph{Row batching}
-below); \code{Inf} sends all rows at once. Works in generative, tag, and
-structured modes; not applicable to embedding configurations.}
+\item{.rows_per_prompt}{Number of rows to group in one chat request.
+Use a whole number or \code{Inf}. Embeddings and file attachments require
+the default of \code{1}. Use \code{Inf} to group all rows in the first request.}
 
-\item{.rowpack_payload}{One of \code{c("user","system")}. Channel to which the
-\verb{<row_i>} data block is appended when batching. The default \code{"user"} keeps a
-static system prompt cacheable; the imperative instruction is always placed
-in the system message.}
+\item{.rowpack_payload}{Put numbered rows in the user message
+(the default) or the system message.}
 
-\item{.rowpack_recovery}{How to handle rows a batched call leaves unresolved.
-One of \code{"halve_recursive"} (default), \code{"halve_once"}, \code{"singletons"},
-\code{"retry_same"}, or \code{"none"}; see \code{\link[=llm_fn]{llm_fn()}} for the precise meaning of each.}
+\item{.rowpack_recovery}{How LLMR handles rows it could not resolve from a
+grouped request. See \code{\link[=llm_fn]{llm_fn()}} for the choices and the default.}
 
-\item{...}{Passed to the underlying calls: \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} in
-generative mode, \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} in embedding mode.}
+\item{...}{Arguments for \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} with chat models or
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} with embedding models.}
+
+\item{.labels}{Allowed answers for a free-text reply. Character labels give
+a factor in the order supplied. Numeric labels give numbers. An ordered
+factor retains its order. Write the choices in the message yourself.
+Use \code{\link[=llm_preview]{llm_preview()}} to check that each choice appears. Use a schema
+enum for a JSON field. Use \code{.labels} for free-text chat replies without
+\code{.structured} or \code{.tags}.}
 }
 \value{
-\code{.data} with the new column(s) appended.
+The input frame with output columns and a small \code{llmr_run}
+attribute for \code{\link[=report]{report()}}. With \code{.labels}, \verb{<output>} holds the matched
+label or \code{NA} and \verb{<output>_raw} holds the reply. For grouped rows,
+\verb{<output>_raw} keeps the exact text between the row tags. These columns
+also accompany object results. In columns mode, \verb{<output>_ok} marks a
+successful call even when the reply matches no label.
 }
 \description{
-Adds one or more columns to \code{.data} that are produced by a Large-Language-Model.
+Run a model on each row and add its answers to the data frame.
 }
 \details{
 \itemize{
-\item \strong{Multi-column injection:} templating is NA-safe (\code{NA} -> empty string).
-\item \strong{Multi-turn templating:} supply \code{.messages = c(system=..., user=..., file=...)}.
-Duplicate role names are allowed (e.g., two \code{user} turns).
-\item \strong{Generative mode:} one request per row via \code{\link[=call_llm_broadcast]{call_llm_broadcast()}}.
-\item \strong{Parallelism:} calls \code{\link[=call_llm_broadcast]{call_llm_broadcast()}}, which uses
-\code{\link[=call_llm_robust]{call_llm_robust()}} under the hood. If no future plan is active,
-workers are auto-configured; call \code{\link[=setup_llm_parallel]{setup_llm_parallel()}} to set worker
-count explicitly.
-\item \strong{Embedding mode:} the per-row text is embedded via \code{\link[=get_batched_embeddings]{get_batched_embeddings()}}.
-Result expands to numeric columns named \verb{paste0(<output>, 1:N)}. If all rows
-fail to embed, a single \verb{<output>1} column of \code{NA} is returned.
-\item Diagnostic columns use suffixes: \verb{_finish}, \verb{_sent}, \verb{_rec}, \verb{_tot}, \verb{_reason}, \verb{_ok}, \verb{_err}, \verb{_id}, \verb{_status}, \verb{_ecode}, \verb{_param}, \verb{_t}.
-\item \strong{Row packing:} with \code{.rows_per_prompt > 1}, three further columns are added
-(\verb{_rowpack}, \verb{_rpn}, \verb{_rpi}: the row-pack identifier, the size of the
-resolving call, and the within-call position). They appear only when packing
-actually groups rows, so the default schema is unchanged at \code{.rows_per_prompt = 1}.
+\item Templates can name several columns. A message vector can repeat a
+role, for example to supply two user turns.
+\item By default \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} sends one request per row with
+retries through \code{\link[=call_llm_robust]{call_llm_robust()}}. See \code{\link[=setup_llm_parallel]{setup_llm_parallel()}} to
+set a worker count.
+\item \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} turns each row's text into a vector.
+LLMR numbers the columns from \verb{<output>1}. If every row is skipped,
+\verb{<output>1} contains \code{NA}. If no batch yields a usable vector,
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} stops.
+\item Diagnostic columns use the suffixes \verb{_finish}, \verb{_sent}, \verb{_rec}, \verb{_tot},
+\verb{_reason}, \verb{_cached}, \verb{_ok}, \verb{_err}, \verb{_id}, \verb{_status}, \verb{_ecode}, \verb{_param}, \verb{_t}.
+\item With \code{.return = "columns"}, LLMR adds \verb{_rowpack}, \verb{_rpn} and \verb{_rpi}
+suffixes if a request resolves at least one row in a group of several
+rows. These columns give the request ID, group size and position of
+the row within the group.
 }
 }
-\section{Row batching}{
+\section{How label-match-v1 compares replies}{
 
-With \code{.rows_per_prompt > 1}, several rows travel in one generative request. LLMR
-wraps each row's prompt in a numbered tag, \verb{<row_1>...</row_1>},
-\verb{<row_2>...</row_2>}, and so on, appends that block to the message (see
-\code{.rowpack_payload}), and instructs the model to answer each item inside a
-matching numbered tag; the reply is split back into rows by those numbers.
-This also composes with \code{.tags} (each \verb{<row_i>} then wraps the requested field
-tags) and with \code{.structured = TRUE} (rows are returned as one JSON object
-\verb{\{"results":[\{"row":i, ...\}]\}}, de-multiplexed by the integer \code{row} field; a
-one-time warning notes that this relies on the model honoring the protocol
-and that strict provider-side schema validation is replaced by local parsing).
-Batching is most useful with capable models at \code{temperature = 0} and is a net
-loss when the model ignores the wrapping. Dropped, reordered, duplicated, or
-truncated rows are detected and re-issued per \code{.rowpack_recovery}; token counts
-are reported once per batch so that summing token columns stays correct.
+LLMR compares the entire reply with each label. It applies these steps
+to both strings in order.
+\enumerate{
+\item Remove invisible format characters (U+200B to U+200F, U+202A to
+U+202E, U+2060 to U+2069, U+FEFF, U+061C and U+00AD), Arabic tatweel,
+and vowel marks U+064B to U+0652 and U+0670.
+\item Remove all whitespace, including nonbreaking spaces.
+\item Map Arabic Yeh and Alef Maksura to Persian Yeh and Arabic Kaf
+to Keheh. Map Persian and Arabic-Indic digits to ASCII digits.
+\item Strip quotes, guillemets, backticks, asterisks, underscores,
+brackets and parentheses from both ends. Strip full stops (period,
+U+06D4, U+3002 and U+0964) from the right. Repeat until neither end
+changes. Question marks stay in place.
+\item Convert the result to lowercase with \code{\link[base:tolower]{base::tolower()}}.
+}
+LLMR does no Unicode normalization. Empty or duplicate keys cause an
+error. A numeric label accepts a plain decimal number of equal value,
+with an optional sign. For example, \code{"1.0"} matches the number 1.
+The replies \code{"1 kg"} and \code{"1?"} remain unmatched.
+}
+
+\section{Row packing}{
+
+See \code{\link[=llm_fn]{llm_fn()}} for the numbering and recovery rules. You can use a
+shared system message. Grouped requests require user text without
+files or assistant turns. For JSON, use \code{prompt} and name the fields in
+the message. LLMR warns when it uses this format and asks for one object
+with a \code{results} array indexed by \code{row}. By default, it checks each answer
+locally when you supply a schema.
 }
 
 \section{Shorthand}{
@@ -167,13 +183,20 @@ df |> llm_mutate(answer, .messages = c(system = "One word.", user = "{question}"
 \section{Structured modes}{
 
 \itemize{
-\item \code{.structured = TRUE} delegates to \code{\link[=llm_mutate_structured]{llm_mutate_structured()}} for JSON.
-\item \code{.tags} delegates to \code{\link[=llm_mutate_tags]{llm_mutate_tags()}} for XML-like tags.
+\item \code{.structured = TRUE} requests JSON as in \code{\link[=llm_mutate_structured]{llm_mutate_structured()}}.
+\item \code{.tags} requests XML-like tags as in \code{\link[=llm_mutate_tags]{llm_mutate_tags()}}.
 If both are supplied, \code{.structured} takes precedence.
 }
 }
 
 \examples{
+# An offline provider returns each example reply as written.
+call_llm.echo <- function(config, messages, verbose = FALSE) messages[[1]]
+df <- data.frame(reply = c("Yes.", "no", "Yes?"))
+coded <- llm_mutate(df, vote, "{reply}", .config = llm_config("echo", "demo"),
+                    .labels = c("Yes", "No"), max_workers = 1)
+coded[c("vote", "vote_raw", "vote_ok")]
+
 \dontrun{
 library(dplyr)
 
@@ -215,7 +238,7 @@ pics |>
   llm_mutate(
     vision_desc,
     .messages = c(user = "{prompt}", file = "{img}"),
-    .config = llm_config("openai","gpt-4.1-mini")
+    .config = llm_config("openai","gpt-6-luna")
   )
 
 # Embeddings: output name becomes the prefix of embedding columns

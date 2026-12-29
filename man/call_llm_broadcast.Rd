@@ -2,41 +2,28 @@
 % Please edit documentation in R/LLM_parallel_utils.R
 \name{call_llm_broadcast}
 \alias{call_llm_broadcast}
-\title{Parallel API calls: Fixed Config, Multiple Messages}
+\title{Send several messages with the same configuration}
 \usage{
 call_llm_broadcast(config, messages, ...)
 }
 \arguments{
 \item{config}{Single llm_config object to use for all calls.}
 
-\item{messages}{A character vector (each element is a prompt) OR
-a list where each element is a pre-formatted message list.}
+\item{messages}{A character vector, with one prompt per element, or a
+list of pre-formatted message lists.}
 
-\item{...}{Additional arguments passed to \code{call_llm_par} (e.g., tries, verbose, progress).}
+\item{...}{Additional arguments passed to \code{call_llm_par}
+(e.g., tries, verbose, progress).}
 }
 \value{
-An \code{llmr_experiment} tibble with columns: message_index (metadata), the \code{config}
-list-column (so \code{\link[=llm_par_resume]{llm_par_resume()}} can re-run failures), provider, model,
-all model parameters, response_text, raw_response_json, success,
-error_message, and the other diagnostics documented in \code{\link[=call_llm_par]{call_llm_par()}}.
+An \code{llmr_experiment} tibble with message_index metadata, provider,
+model, all model parameters, response_text, raw_response_json, success,
+error_message, and the other diagnostics in \code{\link[=call_llm_par]{call_llm_par()}}. Its \code{config}
+list-column allows \code{\link[=llm_par_resume]{llm_par_resume()}} to re-run failures.
 }
 \description{
-Broadcasts different messages using the same configuration in parallel.
-Perfect for batch processing different prompts with consistent settings.
-Use \code{\link[=setup_llm_parallel]{setup_llm_parallel()}} when you want explicit control over workers.
+\code{\link[=call_llm_broadcast]{call_llm_broadcast()}} runs one request per element of \code{messages}.
 }
-\section{Parallel Workflow}{
-
-Recommended workflow:
-\enumerate{
-\item Call \code{setup_llm_parallel()} once at the start of your script.
-\item Run one or more parallel experiments (e.g., \code{call_llm_broadcast()}).
-\item Call \code{reset_llm_parallel()} at the end to restore sequential processing.
-If the active future plan is sequential, \code{\link[=call_llm_par]{call_llm_par()}} temporarily switches
-to \code{multisession} for the duration of the call.
-}
-}
-
 \examples{
 \dontrun{
   # Broadcast different questions

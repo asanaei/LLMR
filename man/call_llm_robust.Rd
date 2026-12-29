@@ -2,7 +2,7 @@
 % Please edit documentation in R/LLM_robust_utils.R
 \name{call_llm_robust}
 \alias{call_llm_robust}
-\title{Robustly Call LLM API (Simple Retry)}
+\title{Call an LLM API with retries}
 \usage{
 call_llm_robust(
   config,
@@ -22,29 +22,32 @@ call_llm_robust(
 \item{tries}{Integer. Total number of attempts (the first call plus retries)
 before giving up. Default is 5.}
 
-\item{wait_seconds}{Numeric. Initial wait time (seconds) before the first retry. Default is 2.}
+\item{wait_seconds}{Numeric. Initial wait time (seconds) before the first
+retry. Default is 2.}
 
-\item{backoff_factor}{Numeric. Multiplier for wait time after each failure. Default is 3.}
+\item{backoff_factor}{Numeric. Multiplier for wait time after each failure.
+Default is 3.}
 
 \item{verbose}{Logical. If TRUE, prints the full API response.}
 
-\item{memoize}{Logical. If TRUE, calls are cached to avoid repeated identical requests. Default is FALSE.}
+\item{memoize}{Logical. If TRUE, calls are cached to avoid repeated
+identical requests. Default is FALSE.}
 }
 \value{
-The successful result from \code{\link{call_llm}}, or an error if all retries fail.
+The successful result from \code{\link{call_llm}}, or an error if all
+retries fail.
 }
 \description{
-Wraps \code{\link{call_llm}} so that transient failures are retried while
-permanent ones fail fast. Retried conditions are rate limits (HTTP 429),
-server errors (HTTP 5xx and 408), and network-level interruptions
-(timeouts, connection resets, DNS failures). Errors that retrying cannot
-fix, such as an invalid parameter (400), a missing key (401/403), or a
-prompt that exceeds the context window, are raised immediately.
+Retries \code{\link[=call_llm]{call_llm()}} after rate limits, server errors and network failures,
+including connection timeouts. It stops if the request reaches the time
+limit in \code{\link[=llm_config]{llm_config()}} because the provider may have charged for the call.
 }
 \details{
-When the provider supplies a \code{Retry-After} header with a 429, the wait
-honors it; otherwise waits grow exponentially with a little jitter so that
-parallel workers do not retry in lockstep.
+The provider can set the wait in seconds or give a date in \code{Retry-After}.
+LLMR stops if the provider asks for more than five minutes. Otherwise,
+it waits the requested time plus a random extra of up to 20 percent,
+capped at five minutes. Without a usable header, waits grow exponentially
+and vary by up to 20 percent. These draws leave R's random stream unchanged.
 }
 \examples{
 \dontrun{

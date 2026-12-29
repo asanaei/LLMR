@@ -10,7 +10,7 @@ reset_llm_parallel(verbose = FALSE)
 \item{verbose}{Logical. If TRUE, prints reset information.}
 }
 \value{
-Invisibly returns the future plan that was in place before resetting to sequential.
+The future plan in effect before the reset, invisibly.
 }
 \description{
 Resets the future plan to sequential processing.

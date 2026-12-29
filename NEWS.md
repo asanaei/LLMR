@@ -1,8 +1,23 @@
-# LLMR (development version)
+# LLMR 0.10.0
 
-* Added "Set up a model" (`vignette("setup")`) for readers who have never used an API. It covers getting a key, keeping it in `~/.Renviron` under the default variable names, making a first call, and using a small local model that needs no key.
-* The "Missing API key" error now points to the article.
-* For provider `"gemini"`, `llm_config()` now also reads `GOOGLE_API_KEY` after `GEMINI_API_KEY` and `GEMINI_KEY`.
+* Current Claude, GPT, and Gemini models work, with effort, thinking, schemas, and tools.
+* A setting the model rejects is left out and recorded. A sweep over it fails.
+* The log keeps every reply in full: chat, streams, embeddings, batches, local models. `llm_log_read()` returns a data frame.
+* `llm_log_enable(reuse = TRUE)` reads logged replies instead of calling again.
+* `llm_mutate(.labels = )` codes into a closed set.
+* `llm_agreement(reference = )` compares with human labels.
+* `llm_replicate()` takes messages, schemas, tags, and labels.
+* `report()` describes coded data.
+* `call_llm_tools()` can ask, pause, and resume. It works with Gemini.
+* Local models: fifteen by name, others by Hugging Face address, on GPU or CPU.
+* `smollm2-135m`, `multilingual-e5-small`, and `granite-embedding-311m` left the list. Installed copies still work.
+* `anes_2024_personas` is the corrected build of FocusGroup and LLMRpanel. Respondents and some questions differ.
+* Defaults: `max_tokens` 16000 on Claude models that think, `store = FALSE` on OpenAI, eight or more workers, no retry after a timeout.
+* Results of `call_llm_par()` print their rows.
+* An empty reply is a failed call and is tried again.
+* Removed `llm_hash()`, `llm_request_hash()`, `llm_tool_signature()`, `llm_request_from_log()` and request hash columns.
+* Fixed: embeddings keep their rows; calls leave R's random numbers alone.
+* New guide: "Set up a model". Gemini also reads `GOOGLE_API_KEY`.
 
 # LLMR 0.9.0
 

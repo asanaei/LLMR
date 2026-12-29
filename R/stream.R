@@ -1,253 +1,305 @@
-# stream.R --------------------------------------------------------------------
-# Server-sent-events streaming for chat models. One exported function,
-# call_llm_stream(), built on the same request builders as call_llm(), so a
-# streamed call sends exactly what a regular call would.
-
-# Per-provider quirks for the OpenAI-compatible streaming path.
-.compat_stream_spec <- function(provider) {
-  provider <- provider %||% "openai"   # NULL -> OpenAI-compatible default
-  endpoints <- c(
-    openai   = "https://api.openai.com/v1/chat/completions",
-    groq     = "https://api.groq.com/openai/v1/chat/completions",
-    together = "https://api.together.xyz/v1/chat/completions",
-    deepseek = "https://api.deepseek.com/chat/completions",
-    xiaomi   = "https://api.xiaomimimo.com/v1/chat/completions",
-    alibaba  = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
-    zhipu    = "https://open.bigmodel.cn/api/paas/v4/chat/completions",
-    moonshot = "https://api.moonshot.ai/v1/chat/completions",
-    xai      = "https://api.x.ai/v1/chat/completions",
-    openrouter = "https://openrouter.ai/api/v1/chat/completions",
-    meta     = "https://api.meta.ai/v1/chat/completions",
-    llamacpp = "http://127.0.0.1:8080/v1/chat/completions",
-    ollama   = "http://localhost:11434/v1/chat/completions"
-  )
-  list(
-    # `[[` with an unknown name errors ("subscript out of bounds") before %||%
-    # can fall back, so guard the lookup; an unlisted (or NULL) provider streams
-    # against the OpenAI-compatible default, matching call_llm()'s default route.
-    endpoint = if (isTRUE(provider %in% names(endpoints))) endpoints[[provider]]
-               else endpoints[["openai"]],
-    auth = if (identical(provider, "xiaomi")) "api-key"
-           else if (provider %in% c("ollama", "llamacpp")) "none" else "bearer",
-    drop = switch(provider,
-      together = character(0),
-      ollama   = character(0),
-      openrouter = character(0),
-      llamacpp = character(0),
-      alibaba  = "repetition_penalty",
-      zhipu    = c("frequency_penalty", "presence_penalty", "repetition_penalty"),
-      c("top_k", "repetition_penalty")
-    ),
-    # providers known to accept stream_options.include_usage (final usage chunk)
-    usage_opt = provider %in% c("openai", "groq", "deepseek", "together", "alibaba", "meta", "llamacpp")
-  )
-}
+# Collect text and usage from server-sent events.
 
 #' Stream a chat completion token by token
 #'
-#' Like [call_llm()], but the reply arrives incrementally: `callback` is
-#' invoked with each text chunk as it is generated, and the complete
-#' [llmr_response] is returned at the end. Streaming keeps long generations
-#' responsive and avoids HTTP timeouts on slow, lengthy completions.
+#' Calls the model like [call_llm()], passing each text chunk to `callback` as
+#' it arrives. Returns the complete [llmr_response] at the end.
 #'
-#' Supported providers: all OpenAI-compatible chat APIs (openai, groq,
-#' together, deepseek, xai, alibaba, zhipu, moonshot, xiaomi, openrouter, meta,
-#' ollama), Anthropic, and Gemini. The request body is built by the same
-#' internals as [call_llm()], so parameters and structured output behave
-#' identically; the `request_modifier` and `req_builder` hooks and the request
-#' timeout apply as well. Only the transport differs. The `response_modifier`
-#' hook is the one exception: it rewrites a full parsed response, which has no
-#' per-chunk meaning for a stream, so it is not applied here.
+#' The `timeout` in [llm_config()] limits the wait between events, including the
+#' wait for the first event. It defaults to 600 seconds; set `timeout = Inf`
+#' to remove the limit. The stream can run for as long as events keep arriving.
+#' A timeout raises an `llmr_api_timeout_error` with the text received so far
+#' in `partial_text`.
 #'
-#' A stream counts as complete only when the provider signals completion. An
-#' error event sent inside the stream, or a connection that ends before the
-#' provider's completion signal, raises a typed `llmr_api_*_error` that also
-#' has class `llmr_stream_error`; the text received before the failure is in
-#' the condition's `partial_text` field. The call is not retried, because
-#' `callback` may already have emitted part of the text. An HTTP error status
-#' returned before any text arrives raises the same typed `llmr_api_*_error`
-#' as [call_llm()], without the `llmr_stream_error` class. Events that
-#' cannot be parsed are skipped with a warning that gives their number. An error
-#' raised by `callback` itself propagates unchanged.
+#' The function streams chat replies from compatible providers, including
+#' managed local models. It applies `request_modifier` and `req_builder`, skips
+#' `response_modifier`, and sends visible text to `callback`. Use [call_llm()]
+#' to read structured replies that use a schema tool.
+#'
+#' The provider must signal completion for the stream to count as complete. An
+#' error event in the stream or a connection that ends before this signal raises
+#' a typed `llmr_api_*_error` with class `llmr_stream_error`. The condition's
+#' `partial_text` field contains the text received before the failure. The call
+#' is not retried. An HTTP error status returned before any text arrives raises
+#' the same typed `llmr_api_*_error` as [call_llm()], without the
+#' `llmr_stream_error` class. Events that cannot be parsed are skipped with a
+#' warning that says how many. Errors from `callback` pass through unchanged.
 #'
 #' @param config An [llm_config] for a generative model.
 #' @param messages Messages as in [call_llm()].
-#' @param callback Function called with each text chunk (a character scalar)
+#' @param callback Function called with each text chunk (a character string)
 #'   as it arrives. The default prints chunks to the console with `cat()`.
-#'   Reasoning deltas (when a provider streams them separately) are not passed
-#'   to `callback`; they are collected into the result's `thinking` field.
+#'   The function collects separately streamed reasoning in the result's
+#'   `thinking` field without passing it to `callback`.
 #' @param verbose Print the assembled response object at the end.
-#' @return An [llmr_response] assembled from the stream (invisibly). Token
-#'   usage is filled when the provider reports it in the stream; otherwise it
-#'   is `NA`.
+#' @return An [llmr_response] assembled from the stream, returned invisibly. Its
+#'   `usage` list uses `NA` for unknown token counts.
 #' @examples
 #' \dontrun{
 #' cfg <- llm_config("groq", "openai/gpt-oss-20b")
 #' r <- call_llm_stream(cfg, "Tell a 100-word story about a lighthouse.")
 #' tokens(r)
 #' }
+#' @inheritSection call_llm_par Workers and memory
 #' @seealso [call_llm()], [chat_session()]
 #' @export
 call_llm_stream <- function(config, messages,
                             callback = function(chunk) cat(chunk),
                             verbose = FALSE) {
   stopifnot(inherits(config, "llm_config"), is.function(callback))
+  if (!missing(messages)) force(messages)
+  .llmr_call_context <- .llmr_new_context(config)
+  config <- .llmr_local_config(config)
+  notify <- attr(config, "on_adjustments", exact = TRUE)
+  if (is.function(notify)) on.exit(.llmr_notify_adjustments(notify, returnValue()), add = TRUE)
   if (.is_embedding_config(config)) {
     stop("call_llm_stream() is for generative models; embeddings do not stream.",
          call. = FALSE)
   }
-  prov <- config$provider %||% "openai"
-  if (identical(prov, "llamacpp")) config <- .llmr_local_bind(config, "/v1/chat/completions")$config
-  start_time <- Sys.time()
-  call <- rlang::current_env()
-
-  if (identical(prov, "anthropic")) {
-    out <- .stream_anthropic(config, messages, callback, call = call)
-  } else if (identical(prov, "gemini")) {
-    out <- .stream_gemini(config, messages, callback, call = call)
-  } else {
-    out <- .stream_openai_compat(config, messages, callback, call = call)
+  log <- llm_log_active()
+  if (log$active && !missing(messages)) {
+    nested <- isTRUE(.llmr_call_context$worker)
+    .llmr_call_context$record <- .llmr_identify(config, messages, stream = TRUE, nested = nested)
+    if (!nested) {
+      counts <- .llmr_log_state$session$counts
+      on.exit(if (is.null(returnValue())) .llmr_release_draw(counts, .llmr_call_context$record), add = TRUE)
+    }
+    id <- .llmr_call_context$record
+    if (!is.null(id$position)) {
+      reply <- .llmr_read_reply(config, id$position, FALSE, callback)
+      if (!is.null(reply)) {
+        if (verbose) print(reply)
+        return(invisible(reply))
+      }
+    }
   }
-
-  resp <- new_llmr_response(
-    text          = out$text,
-    provider      = prov,
-    model         = config$model,
-    finish_reason = out$finish %||% "stop",
-    usage         = list(
-      sent      = out$sent %||% NA_integer_,
-      rec       = out$rec %||% NA_integer_,
-      # A provider-reported total wins (it counts Gemini's thinking tokens);
-      # otherwise the sum of both parts, and NA when either is unknown.
-      total     = if (!is.null(out$total) && !is.na(out$total)) as.integer(out$total) else {
-        s <- out$sent %||% NA_integer_; r <- out$rec %||% NA_integer_
-        if (is.na(s) || is.na(r)) NA_integer_ else as.integer(s + r)
-      },
-      reasoning = out$reasoning_tokens %||% NA_integer_,
-      cached    = out$cached %||% NA_integer_
-    ),
-    response_id   = out$id %||% NA_character_,
-    duration_s    = as.numeric(difftime(Sys.time(), start_time, units = "secs")),
-    raw           = out$raw,
-    raw_json      = NA_character_,
-    model_version = out$model_version %||% NA_character_,
-    thinking      = if (nzchar(out$thinking %||% "")) out$thinking else NA_character_
-  )
-  .llmr_log_event(kind = "stream", provider = prov, model = config$model,
-                  status = out$status, request = out$req, response = resp)
+  if (identical(log$reuse, "only")) .llmr_reuse_miss(config, .llmr_call_context$record)
+  prov <- config$provider %||% "openai"
+  if (identical(prov, "llamacpp")) {
+    if (!length(messages)) stop("Supply at least one message.", call. = FALSE)
+    messages <- .normalize_messages(messages)
+    config <- .llmr_local_bind(config, "/v1/chat/completions")$config
+  }
+  spec <- .llmr_provider(prov)
+  req <- switch(spec$wire,
+    anthropic = .anthropic_chat_request(config, messages, extra_body = list(stream = TRUE)),
+    gemini = .gemini_chat_request(config, messages, suffix = "streamGenerateContent",
+                                  query = list(alt = "sse")),
+    {
+      extra <- list(stream = TRUE)
+      adapted <- .llmr_prepare(config)
+      if (spec$usage_opt && adapted$route == "chat" && !isTRUE(config$no_change) &&
+          (is.null(config$model_params$api_url) || isTRUE(config$managed))) {
+        extra$stream_options <- list(include_usage = TRUE)
+      }
+      .compat_chat_request(config, messages, extra_body = extra, adapted = adapted)
+    })
+  req <- .llmr_apply_req_hooks(req, config, stream = TRUE)
+  resp <- .stream_events(req, config, callback, route = .llmr_call_context$endpoint,
+                         call = rlang::current_env())
   if (verbose) print(resp)
   invisible(resp)
 }
 
-# Apply the req_builder hook and the request timeout to a streaming request,
-# exactly as perform_request() does for the non-streaming path. Without this the
-# streaming transport ignored both, contradicting call_llm_stream()'s promise
-# that hooks behave identically. (request_modifier is already applied by the
-# request builders; response_modifier operates on a full parsed response and has
-# no per-chunk meaning, so it does not apply to the incremental stream.)
-.llmr_apply_req_hooks <- function(req, config) {
-  if (!is.null(config) && is.function(config$model_params$req_builder)) {
-    req <- config$model_params$req_builder(req)
+# Keep the bytes before parsing. A callback can stop the call midway through a read.
+.stream_events <- function(req, config, callback, route, call = rlang::caller_env(),
+                           replay = NULL, ts = NULL, duration = NULL, changes = NULL) {
+  prov <- config$provider %||% "openai"
+  responses <- identical(route, "responses")
+  handle <- switch(route %||% "chat", anthropic = .stream_anthropic,
+                   gemini = .stream_gemini, responses = .stream_responses, .stream_openai_compat)
+  acc <- new.env(parent = emptyenv())
+  acc$text <- acc$thinking <- character()
+  acc$emit <- function(text) {
+    acc$text <- c(acc$text, text)
+    if (!is.null(callback)) callback(text)
   }
-  tmo <- .llmr_request_timeout(config)
-  if (is.finite(tmo)) req <- httr2::req_timeout(req, tmo)
-  req
-}
-
-# Shared SSE pump: applies the request hooks, then hands each parsed JSON event
-# to `handle`, which records text and metadata in `acc`. The stream counts as
-# complete only when the provider signals it: `[DONE]`, Anthropic's
-# `message_stop` (both set `acc$done`), or a finish reason in any event (set by
-# the handlers in `acc$finish`). An HTTP failure, a provider error event, or a
-# stream that ends without such a signal raises a typed LLMR error carrying the
-# text received so far; nothing is retried, since `callback` may already have
-# emitted that text. Returns the HTTP status and the request as sent.
-.stream_events <- function(req, config, handle, acc, call = rlang::caller_env()) {
   start_time <- Sys.time()
-  req <- .llmr_apply_req_hooks(req, config)
-  req <- httr2::req_error(req, is_error = function(resp) FALSE)
-  con <- httr2::req_perform_connection(req)
-  on.exit(close(con), add = TRUE)
-  status <- httr2::resp_status(con)
-  if (status >= 400) {
-    raw_err <- .llmr_stream_body_text(con)
-    err <- try(jsonlite::fromJSON(raw_err, simplifyVector = FALSE), silent = TRUE)
-    .llmr_http_failure(status, err, raw_err, con, req,
-                       config$provider %||% "openai", config$model, start_time,
-                       call = call)
+  status <- NA_integer_
+  live <- is.null(replay)
+  if (live) {
+    log <- llm_log_active()
+    if (log$active && log$include_messages) {
+      bytes <- rawConnection(raw(), "wb")
+      on.exit(close(bytes))
+    } else bytes <- NULL
+    if (log$active) on.exit({
+      result <- returnValue()
+      if (!isTRUE(.llmr_context()$logged)) {
+        raw <- if (!is.null(bytes)) rawConnectionValue(bytes)
+        .llmr_log_event("stream", prov, config$model, status, req, result,
+          error_message = if (is.null(result)) acc$error %||% "Stream interrupted",
+          duration_s = as.numeric(difftime(Sys.time(), start_time, units = "secs")),
+          raw_json = raw)
+      }
+    }, add = TRUE, after = FALSE)
+    req <- httr2::req_error(req, is_error = function(resp) FALSE)
+    timeout <- .llmr_request_timeout(config)
+    timed_out <- function() {
+      .llmr_stream_fail(.llmr_timeout_message(timeout, stream = TRUE),
+                        acc, config, category = "timeout", call = call)
+    }
+
+    # Opening the connection blocks until the first bytes arrive. Curl's
+    # low-speed check averages several seconds of traffic, including the
+    # upload, so also time the wait for the first byte after the upload.
+    expired <- FALSE
+    if (is.finite(timeout)) {
+      req <- httr2::req_options(req, low_speed_limit = 1L, low_speed_time = ceiling(timeout),
+                                connecttimeout_ms = timeout * 1000)
+      if (is.null(req$options$xferinfofunction) && is.null(req$options$progressfunction)) {
+        start <- proc.time()[["elapsed"]]
+        req <- httr2::req_options(req, xferinfofunction = function(down, up) {
+          if (down[[2]] > 0) return(TRUE)
+          if (up[[2]] == 0 || up[[2]] < up[[1]]) start <<- proc.time()[["elapsed"]]
+          expired <<- proc.time()[["elapsed"]] - start >= timeout
+          !expired
+        })
+      }
+    }
+    con <- tryCatch(httr2::req_perform_connection(req, blocking = FALSE),
+                    error = function(e) {
+                      if (expired) timed_out()
+                      .llmr_connection_error(e)
+                    })
+    on.exit(close(con), add = TRUE)
+    status <- httr2::resp_status(con)
+
+  }
+  # Buffer incomplete events as bytes. A read can split a UTF-8 character.
+  buffer <- raw()
+  events <- list()
+  read <- function() {
+    start <- proc.time()[["elapsed"]]
+    repeat {
+      if (!live) {
+        chunk <- charToRaw(enc2utf8(replay))
+        replay <<- ""
+      } else {
+        chunk <- tryCatch(httr2::resp_stream_raw(con, kb = 64),
+                          curl_error_operation_timedout = function(e) timed_out())
+        if (!is.null(bytes)) writeBin(chunk, bytes)
+        if (!length(chunk) && !httr2::resp_stream_is_complete(con)) {
+          if (proc.time()[["elapsed"]] - start >= timeout) timed_out()
+          Sys.sleep(0.01)
+          next
+        }
+      }
+      if (!length(chunk)) {
+        if (isTRUE(status >= 400)) {
+          raw_err <- rawToChar(buffer)
+          if (!validUTF8(raw_err)) .llmr_stream_fail("Invalid error body.", acc, config, call = call)
+          err <- try(jsonlite::parse_json(raw_err, simplifyVector = FALSE), silent = TRUE)
+          .llmr_http_failure(status, err, raw_err, con, req, prov, config$model, start_time, call = call)
+        }
+        if (length(buffer)) warning("Premature end of input; ignoring final partial chunk", call. = FALSE)
+        return(NULL)
+      }
+      # R strings cannot hold a zero byte. Flag it in the parser's copy
+      # and leave the captured bytes intact for the failure record.
+      chunk[chunk == as.raw(0)] <- as.raw(255)
+      buffer <<- c(buffer, chunk)
+      if (isTRUE(status >= 400)) next
+      text <- rawToChar(buffer)
+      ends <- gregexpr("\r\n\r\n|\n\n|\r\r", text, useBytes = TRUE)[[1]]
+      if (ends[1] < 0) next
+      last <- tail(ends + attr(ends, "match.length"), 1L) - 1L
+      block <- rawToChar(buffer[seq_len(last)])
+      buffer <<- buffer[-seq_len(last)]
+      events <- strsplit(block, "\r\n\r\n|\n\n|\r\r", useBytes = TRUE)[[1]]
+      Encoding(events) <- "UTF-8"
+      return(events)
+    }
   }
   skipped <- 0L
+  i <- 1L
   repeat {
-    ev <- httr2::resp_stream_sse(con)
-    if (is.null(ev)) break
-    dat <- ev$data
-    if (is.null(dat) || !nzchar(dat)) next
+    if (i > length(events)) {
+      events <- read()
+      if (is.null(events)) break
+      i <- 1L
+    }
+    if (!validUTF8(events[[i]]))
+      .llmr_stream_fail("The stream contains invalid text.", acc, config, call = call)
+    lines <- strsplit(events[[i]], "\r\n|\n|\r")[[1]]
+    i <- i + 1L
+    data <- grep("^data(:|$)", lines, value = TRUE)
+    dat <- paste(sub("^data:? ?", "", data), collapse = "\n")
+    if (!nzchar(dat)) next
     if (identical(trimws(dat), "[DONE]")) {
-      acc$done <- TRUE
+      if (!responses) acc$done <- TRUE
       break
     }
-    j <- tryCatch(jsonlite::fromJSON(dat, simplifyVector = FALSE),
+    j <- tryCatch(jsonlite::parse_json(dat, simplifyVector = FALSE),
                   error = function(e) NULL)
-    if (is.null(j)) {
+    if (!is.list(j) || is.null(names(j))) {
       skipped <- skipped + 1L
       next
     }
-    if (!is.null(j$error) || identical(j$type, "error")) {
-      fields <- .llmr_error_fields(j)
-      .llmr_stream_fail(fields$reason, acc, req, config, status, start_time,
-                        code = fields$code, response_body = j, call = call)
+    if (!is.null(j[["error"]]) || identical(j[["type"]], "error") || identical(j[["type"]], "response.failed")) {
+      fields <- .llmr_error_fields(j[["response"]] %||% j)
+      .llmr_stream_fail(fields$reason, acc, config,
+                        code = fields$code, response_body = j, call = call, param = fields$param)
     }
-    handle(j)
+    if (responses && isTRUE(j[["type"]] %in% c("response.completed", "response.incomplete"))) {
+      if (is.list(j[["response"]]) && identical(j[["response"]][["object"]], "response")) {
+        acc$final <- j[["response"]]
+        acc$done <- TRUE
+      }
+      break
+    }
+    acc$last <- j
+    handle(j, acc)
   }
   if (is.null(acc$finish) && !isTRUE(acc$done)) {
     .llmr_stream_fail("The stream ended before the provider signalled completion.",
-                      acc, req, config, status, start_time, call = call)
+                      acc, config, call = call)
   }
   if (skipped > 0L) {
-    warning(sprintf(paste0(
-      "%d streamed event(s) could not be parsed as JSON and were skipped; ",
-      "the returned text may be incomplete."), skipped), call. = FALSE)
+    warning(.llmr_count(skipped, "streamed event"), " could not be parsed. ",
+            "LLMR skipped ", if (skipped == 1L) "it." else "them.",
+            " The returned text may be incomplete.", call. = FALSE)
   }
-  list(status = status, req = req)
+  ts <- ts %||% Sys.time()
+  duration <- duration %||% as.numeric(difftime(ts, start_time, units = "secs"))
+  if (live) changes <- .llmr_adjustments()
+  if (responses) {
+    return(.llmr_parse_response(
+      jsonlite::toJSON(acc$final, auto_unbox = TRUE, null = "null", digits = NA),
+      prov, config$model, adjustments = changes, ts = ts, duration_s = duration))
+  }
+  text <- paste(acc$text, collapse = "")
+  if (!length(acc$text) && identical(route, "gemini")) text <- NA_character_
+  resp <- new_llmr_response(text, prov, config$model, .map_stream_finish(acc$finish),
+    usage = acc$usage %||% .llmr_token_usage(acc$sent, acc$rec, cached = acc$cached),
+    response_id = acc$id %||% NA_character_, duration_s = duration,
+    raw = acc$last, raw_json = NA_character_, ts = ts, adjustments = changes,
+    model_version = acc$model_version %||% NA_character_,
+    thinking = if (length(acc$thinking)) paste(acc$thinking, collapse = "") else NA_character_)
+  if (isTRUE(config$managed)) .llmr_local_record(resp, config$local) else resp
 }
 
-# Read the remaining body of a streaming response, for error reporting.
-# resp_stream_raw() in bounded chunks works on every supported httr2 version.
-.llmr_stream_body_text <- function(con) {
-  buf <- raw(0)
-  repeat {
-    chunk <- httr2::resp_stream_raw(con, kb = 64)
-    if (!length(chunk)) break
-    buf <- c(buf, chunk)
-  }
-  trimws(rawToChar(buf))
-}
-
-# Log and raise the typed error for a stream that failed after the connection
-# opened. The text received before the failure travels as `partial_text`.
-.llmr_stream_fail <- function(reason, acc, req, config, status, start_time,
+# The text received before the failure travels as `partial_text`.
+.llmr_stream_fail <- function(reason, acc, config,
                               code = NA_character_, response_body = NULL,
-                              call = rlang::caller_env()) {
+                              call = rlang::caller_env(), category = NULL, param = NA_character_) {
   provider <- config$provider %||% "openai"
   partial <- paste(acc$text, collapse = "")
-  category <- .llmr_classify_error(provider, NA_integer_, code, reason)
-  .llmr_log_event(
-    kind = "error", provider = provider, model = config$model, status = status,
-    request = req, error_message = reason,
-    duration_s = as.numeric(difftime(Sys.time(), start_time, units = "secs"))
-  )
+  if (is.null(category)) category <- .llmr_classify_error(provider, NA_integer_, code, reason, param)
+  acc$error <- reason
   .llmr_error(
     message = paste(c(
       "LLM stream failed.",
       paste0("Reason: ", reason),
       if (nzchar(partial))
-        sprintf("%d characters arrived before the failure; they are in the condition's `partial_text`.",
-                nchar(partial))
+        paste(.llmr_count(nchar(partial), "character"),
+              "arrived before the failure. See the condition's `partial_text`.")
     ), collapse = "\n"),
     category = category,
     provider = provider,
     model = config$model %||% NA_character_,
     code = code,
+    param = param,
     response_body = response_body,
     class = "llmr_stream_error",
     call = call,
@@ -255,149 +307,75 @@ call_llm_stream <- function(config, messages,
   )
 }
 
-.stream_openai_compat <- function(config, messages, callback, call = rlang::caller_env()) {
-  spec <- .compat_stream_spec(config$provider %||% "openai")
-  extra <- list(stream = TRUE)
-  if (spec$usage_opt) extra$stream_options <- list(include_usage = TRUE)
-  req <- .compat_chat_request(
-    config, messages,
-    endpoint = get_endpoint(config, default_endpoint = spec$endpoint),
-    auth_style = spec$auth, drop_params = spec$drop, extra_body = extra
-  )
-
-  acc <- new.env(parent = emptyenv())
-  acc$text <- character(0); acc$thinking <- character(0)
-  acc$finish <- NULL; acc$sent <- NULL; acc$rec <- NULL; acc$total <- NULL
-  acc$reasoning_tokens <- NULL; acc$cached <- NULL
-  acc$id <- NULL; acc$model_version <- NULL; acc$last <- NULL; acc$done <- NULL
-
-  ev <- .stream_events(req, config, acc = acc, call = call, handle = function(j) {
-    acc$last <- j
-    if (is.null(acc$id) && !is.null(j$id)) acc$id <- j$id
-    if (is.null(acc$model_version) && !is.null(j$model)) acc$model_version <- j$model
-    ch <- tryCatch(j$choices[[1]], error = function(e) NULL)
-    if (!is.null(ch)) {
-      d <- ch$delta
-      if (!is.null(d$content) && is.character(d$content) && nzchar(d$content)) {
-        acc$text <- c(acc$text, d$content)
-        callback(d$content)
-      }
-      rc <- d$reasoning_content %||% d$reasoning
-      if (!is.null(rc) && is.character(rc) && nzchar(rc)) {
-        acc$thinking <- c(acc$thinking, rc)
-      }
-      if (!is.null(ch$finish_reason)) acc$finish <- ch$finish_reason
-    }
-    if (!is.null(j$usage)) {
-      acc$sent <- as.integer(j$usage$prompt_tokens %||% NA_integer_)
-      acc$rec  <- as.integer(j$usage$completion_tokens %||% NA_integer_)
-      acc$total <- as.integer(j$usage$total_tokens %||% NA_integer_)
-      acc$reasoning_tokens <- as.integer(
-        tryCatch(j$usage$completion_tokens_details$reasoning_tokens,
-                 error = function(e) NA_integer_) %||% NA_integer_)
-      acc$cached <- .cached_tokens_from(j)
-    }
-  })
-
-  list(text = paste(acc$text, collapse = ""),
-       thinking = paste(acc$thinking, collapse = ""),
-       finish = .map_stream_finish(acc$finish),
-       sent = acc$sent, rec = acc$rec, total = acc$total,
-       reasoning_tokens = acc$reasoning_tokens, cached = acc$cached,
-       id = acc$id, model_version = acc$model_version, raw = acc$last,
-       status = ev$status, req = ev$req)
+.stream_responses <- function(j, acc) {
+  if (identical(j[["type"]], "response.output_text.delta") && is.character(j[["delta"]]))
+    acc$emit(j[["delta"]])
 }
 
-.stream_anthropic <- function(config, messages, callback, call = rlang::caller_env()) {
-  req <- .anthropic_chat_request(config, messages, extra_body = list(stream = TRUE))
-
-  acc <- new.env(parent = emptyenv())
-  acc$text <- character(0); acc$thinking <- character(0)
-  acc$finish <- NULL; acc$sent <- NULL; acc$rec <- NULL; acc$cached <- NULL
-  acc$id <- NULL; acc$model_version <- NULL; acc$last <- NULL; acc$done <- NULL
-
-  ev <- .stream_events(req, config, acc = acc, call = call, handle = function(j) {
-    acc$last <- j
-    type <- j$type %||% ""
-    if (identical(type, "message_start")) {
-      acc$id <- j$message$id %||% acc$id
-      acc$model_version <- j$message$model %||% acc$model_version
-      acc$sent <- as.integer(j$message$usage$input_tokens %||% NA_integer_)
-      acc$cached <- as.integer(j$message$usage$cache_read_input_tokens %||% NA_integer_)
-    } else if (identical(type, "content_block_delta")) {
-      d <- j$delta
-      if (identical(d$type, "text_delta") && is.character(d$text) && nzchar(d$text)) {
-        acc$text <- c(acc$text, d$text)
-        callback(d$text)
-      } else if (identical(d$type, "thinking_delta") && is.character(d$thinking)) {
-        acc$thinking <- c(acc$thinking, d$thinking)
-      }
-    } else if (identical(type, "message_delta")) {
-      if (!is.null(j$delta$stop_reason)) acc$finish <- j$delta$stop_reason
-      if (!is.null(j$usage$output_tokens)) acc$rec <- as.integer(j$usage$output_tokens)
-    } else if (identical(type, "message_stop")) {
-      acc$done <- TRUE
+.stream_openai_compat <- function(j, acc) {
+  acc$id <- acc$id %||% j[["id"]]
+  acc$model_version <- acc$model_version %||% j[["model"]]
+  ch <- tryCatch(j[["choices"]][[1]], error = function(e) NULL)
+  if (!is.null(ch)) {
+    d <- ch[["delta"]]
+    text <- d[["content"]]
+    if (is.character(text) && nzchar(text)) acc$emit(text)
+    rc <- d[["reasoning_content"]] %||% d[["reasoning"]] %||% d[["thinking"]]
+    if (!is.null(rc) && is.character(rc) && nzchar(rc)) {
+      acc$thinking <- c(acc$thinking, rc)
     }
-  })
-
-  list(text = paste(acc$text, collapse = ""),
-       thinking = paste(acc$thinking, collapse = ""),
-       finish = .map_stream_finish(acc$finish),
-       sent = acc$sent, rec = acc$rec, cached = acc$cached,
-       id = acc$id, model_version = acc$model_version, raw = acc$last,
-       status = ev$status, req = ev$req)
+    if (!is.null(ch[["finish_reason"]])) acc$finish <- ch[["finish_reason"]]
+  }
+  if (!is.null(j[["usage"]])) acc$usage <- .llmr_usage(j)
 }
 
-.stream_gemini <- function(config, messages, callback, call = rlang::caller_env()) {
-  req <- .gemini_chat_request(config, messages,
-                              suffix = "streamGenerateContent",
-                              query = list(alt = "sse"))
+.stream_anthropic <- function(j, acc) {
+  type <- j[["type"]] %||% ""
+  if (identical(type, "message_start")) {
+    msg <- j[["message"]]
+    acc$id <- msg[["id"]] %||% acc$id
+    acc$model_version <- msg[["model"]] %||% acc$model_version
+    acc$sent <- .llmr_integer_count(msg[["usage"]][["input_tokens"]])
+    acc$cached <- .llmr_integer_count(msg[["usage"]][["cache_read_input_tokens"]])
+  } else if (identical(type, "content_block_delta")) {
+    d <- j[["delta"]]
+    if (identical(d[["type"]], "text_delta") && is.character(d[["text"]]) && nzchar(d[["text"]])) {
+      acc$emit(d[["text"]])
+    } else if (identical(d[["type"]], "thinking_delta") && is.character(d[["thinking"]])) {
+      acc$thinking <- c(acc$thinking, d[["thinking"]])
+    }
+  } else if (identical(type, "message_delta")) {
+    acc$finish <- j[["delta"]][["stop_reason"]] %||% acc$finish
+    output <- j[["usage"]][["output_tokens"]]
+    if (!is.null(output)) acc$rec <- .llmr_integer_count(output)
+  } else if (identical(type, "message_stop")) {
+    acc$done <- TRUE
+  }
+}
 
-  acc <- new.env(parent = emptyenv())
-  acc$text <- character(0); acc$thinking <- character(0)
-  acc$finish <- NULL; acc$sent <- NULL; acc$rec <- NULL; acc$cached <- NULL
-  acc$total <- NULL; acc$reasoning_tokens <- NULL
-  acc$id <- NULL; acc$model_version <- NULL; acc$last <- NULL; acc$done <- NULL
-
-  ev <- .stream_events(req, config, acc = acc, call = call, handle = function(j) {
-    acc$last <- j
-    if (is.null(acc$id) && !is.null(j$responseId)) acc$id <- j$responseId
-    if (is.null(acc$model_version) && !is.null(j$modelVersion)) acc$model_version <- j$modelVersion
-    cand <- tryCatch(j$candidates[[1]], error = function(e) NULL)
-    if (!is.null(cand)) {
-      parts <- tryCatch(cand$content$parts, error = function(e) NULL)
-      if (is.list(parts)) {
-        for (p in parts) {
-          if (!is.null(p$text) && is.character(p$text) && nzchar(p$text)) {
-            if (isTRUE(p$thought)) {
-              acc$thinking <- c(acc$thinking, p$text)
-            } else {
-              acc$text <- c(acc$text, p$text)
-              callback(p$text)
-            }
+.stream_gemini <- function(j, acc) {
+  acc$id <- acc$id %||% j[["responseId"]]
+  acc$model_version <- acc$model_version %||% j[["modelVersion"]]
+  cand <- tryCatch(j[["candidates"]][[1]], error = function(e) NULL)
+  if (!is.null(cand)) {
+    parts <- tryCatch(cand[["content"]][["parts"]], error = function(e) NULL)
+    if (is.list(parts)) {
+      for (p in parts) {
+        text <- p[["text"]]
+        if (is.character(text) && nzchar(text)) {
+          if (isTRUE(p[["thought"]])) {
+            acc$thinking <- c(acc$thinking, text)
+          } else {
+            acc$emit(text)
           }
         }
       }
-      if (!is.null(cand$finishReason)) acc$finish <- cand$finishReason
     }
-    if (!is.null(j$usageMetadata)) {
-      um <- j$usageMetadata
-      tc <- .token_counts(j)
-      acc$sent <- as.integer(tc$sent %||% NA_integer_)
-      acc$rec  <- as.integer(tc$rec  %||% NA_integer_)
-      acc$total <- as.integer(um$totalTokenCount %||% NA_integer_)
-      acc$reasoning_tokens <- as.integer(um$thoughtsTokenCount %||% NA_integer_)
-      acc$cached <- as.integer(um$cachedContentTokenCount %||% NA_integer_)
-    }
-  })
-
-  list(text = paste(acc$text, collapse = ""),
-       thinking = paste(acc$thinking, collapse = ""),
-       finish = .map_stream_finish(acc$finish),
-       sent = acc$sent, rec = acc$rec, total = acc$total, cached = acc$cached,
-       reasoning_tokens = acc$reasoning_tokens,
-       id = acc$id, model_version = acc$model_version, raw = acc$last,
-       status = ev$status, req = ev$req)
+    if (!is.null(cand[["finishReason"]])) acc$finish <- cand[["finishReason"]]
+  } else if (!is.null(j[["promptFeedback"]]) && .std_finish_reason(j) == "filter") {
+    acc$finish <- "blocked"
+  }
+  if (!is.null(j[["usageMetadata"]])) acc$usage <- .llmr_usage(j)
 }
 
 # Reuse the standardized finish vocabulary for stream-reported reasons.

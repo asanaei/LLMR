@@ -2,7 +2,7 @@
 % Please edit documentation in R/replicate.R
 \name{llm_replicate}
 \alias{llm_replicate}
-\title{Run the same prompt several times per row}
+\title{Run the same request several times per row}
 \usage{
 llm_replicate(
   .data,
@@ -11,51 +11,77 @@ llm_replicate(
   .config,
   .times = 3L,
   .system_prompt = NULL,
-  ...
+  ...,
+  .messages = NULL,
+  .structured = FALSE,
+  .schema = NULL,
+  .fields = NULL,
+  .tags = NULL,
+  .labels = NULL
 )
 }
 \arguments{
-\item{.data}{A data.frame / tibble.}
+\item{.data}{A data frame or tibble.}
 
 \item{output}{Unquoted base name for the replicate columns.}
 
-\item{prompt}{A glue template string evaluated against the columns of
-\code{.data} (as in \code{\link[=llm_mutate]{llm_mutate()}}).}
+\item{prompt}{A glue template using columns of \code{.data}. Omit this when
+supplying \code{.messages}.}
 
-\item{.config}{An \link{llm_config} object (generative).}
+\item{.config}{An \code{\link[=llm_config]{llm_config()}} for a generative model.}
 
-\item{.times}{Number of replicates (default 3).}
+\item{.times}{Number of replicates per row, at least two.}
 
 \item{.system_prompt}{Optional system message.}
 
-\item{...}{Passed to \code{\link[=call_llm_par]{call_llm_par()}} (e.g. \code{tries}, \code{progress}).}
+\item{...}{Arguments passed to \code{\link[=call_llm_par]{call_llm_par()}}.}
+
+\item{.messages}{Message templates named by role, as in \code{\link[=llm_mutate]{llm_mutate()}}.}
+
+\item{.structured}{Set to \code{TRUE} to request JSON. This takes precedence over
+tags.}
+
+\item{.schema}{Optional JSON schema for structured replies.}
+
+\item{.fields}{Fields to extract. Names give the output names. By default
+LLMR extracts the top-level schema fields or all requested tags.
+Use \code{FALSE} to keep each reply as text.}
+
+\item{.tags}{Names of XML-like tags to request and read.}
+
+\item{.labels}{Allowed free-text answers. See \code{\link[=llm_mutate]{llm_mutate()}} for the
+matching rule and output types. Use this without tags or JSON.}
 }
 \value{
-\code{.data} with \code{.times} new character columns,
-\verb{<output>_1 ... <output>_<.times>} (\code{NA} where a call failed).
+The input frame with columns \verb{<output>_1} through
+\verb{<output>_<.times>} and the \code{llmr_run} attribute for \code{\link[=report]{report()}}.
+Failed calls give \code{NA}. With \code{.labels}, unmatched replies also give
+\code{NA} and \verb{<output>_raw_1} through \verb{<output>_raw_<.times>} hold the text.
+When extracting fields, each field supplies its own column prefix.
+A reply that fails local schema validation gives \code{NA} for each field.
+An empty frame comes back unchanged.
 }
 \description{
-Calls the model \code{.times} times for every row of \code{.data} (all replicates run
-through the parallel engine in one pass) and appends one column per
-replicate: \verb{<output>_1}, \verb{<output>_2}, .... Feed the result to
-\code{\link[=llm_agreement]{llm_agreement()}} for per-row majority labels and overall reliability.
-}
-\details{
-Replication only measures sampling variability if the model can vary: with
-\code{temperature = 0} (or a fixed \code{seed}) most providers return nearly identical
-draws, which inflates agreement. Conversely, for measurement purposes you
-may want exactly that check: high disagreement at low temperature signals a
-prompt the model finds genuinely ambiguous.
+\code{llm_replicate()} renders the messages once for the input frame and runs
+all replicates together. A fixed seed or zero temperature may produce nearly
+identical replicates. Use \code{\link[=llm_agreement]{llm_agreement()}} to compare the results.
 }
 \examples{
+df <- data.frame(reply = c("<tone>calm</tone>", "<tone>angry</tone>"))
+call_llm.echo <- function(config, messages, verbose = FALSE) messages[["user"]]
+reps <- llm_replicate(df, answer, "{reply}", llm_config("echo", "demo"),
+                      .tags = "tone", .times = 2, max_workers = 1)
+reps[c("tone_1", "tone_2")]
+
 \dontrun{
-cfg <- llm_config("groq", "openai/gpt-oss-20b", temperature = 1)
-df <- tibble::tibble(text = c("I loved it", "Meh", "Terrible service"))
-reps <- df |>
-  llm_replicate(sentiment,
-                prompt = "Sentiment of '{text}'. One word: positive, negative, or neutral.",
-                .config = cfg, .times = 5)
-llm_agreement(reps, prefix = "sentiment")
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
+df <- data.frame(text = c("Lower fares.", "Run more buses."))
+schema <- list(type = "object", properties = list(
+  topic = list(type = "string", enum = list("fare", "timing"))),
+  required = list("topic"), additionalProperties = FALSE)
+reps <- llm_replicate(df, answer, "Classify this comment. {text}", cfg,
+                      .structured = TRUE, .schema = schema)
+llm_agreement(reps, prefix = "topic")
 }
 }
 \seealso{

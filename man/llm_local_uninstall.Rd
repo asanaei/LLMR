@@ -12,7 +12,7 @@ llm_local_uninstall(
 )
 }
 \arguments{
-\item{models}{Names of the models to remove.}
+\item{models}{Names or Hugging Face addresses of the models to remove.}
 
 \item{runtime}{If \code{TRUE}, also remove the llama.cpp server program.}
 

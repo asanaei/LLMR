@@ -2,11 +2,10 @@
 % Please edit documentation in R/response_record.R
 \name{llm_response_record}
 \alias{llm_response_record}
-\title{Flatten one LLM response to a provenance row}
+\title{Record one LLM response in a row}
 \usage{
 llm_response_record(
   x,
-  request = NULL,
   config = NULL,
   error = NULL,
   started_at = NULL,
@@ -14,41 +13,35 @@ llm_response_record(
 )
 }
 \arguments{
-\item{x}{An \link{llmr_response}. If \code{x} is a condition (a caught error) it is
-treated as a failed call. Any other object yields a failed row whose
-message notes the unexpected class.}
+\item{x}{An \link{llmr_response} or a condition (a caught error). A condition
+produces a failed row. Other objects produce a failed row with their
+class in the message.}
 
-\item{request}{The messages or prompt that produced \code{x}, used together with
-\code{config} to fill \code{request_hash} via \code{\link[=llm_request_hash]{llm_request_hash()}}. \code{NULL} leaves
-\code{request_hash} as \code{NA}.}
+\item{config}{An optional \code{\link[=llm_config]{llm_config()}}. It supplies the provider and model
+when the reply lacks them or the call failed.}
 
-\item{config}{The \code{\link[=llm_config]{llm_config()}} used for the call, for \code{request_hash} and to
-backfill \code{provider}/\code{model} when the response does not carry them.}
+\item{error}{Optional caught condition or error message. When you supply it,
+the row records a failed call with this message.}
 
-\item{error}{Optional caught condition to record instead of (or alongside) a
-missing response; when supplied, the row is a failure carrying its message.}
-
-\item{started_at, ended_at}{Optional \code{POSIXct}/numeric timestamps. When both
-are given and the response does not report a duration, \code{duration_s} is their
-difference; \code{created_at} is \code{ended_at} when supplied.}
+\item{started_at, ended_at}{Optional timestamps accepted by \code{as.POSIXct()}.
+If the response has no duration, \code{duration_s} gives the time between
+these timestamps in seconds. \code{created_at} gives \code{ended_at} as text
+when supplied.}
 }
 \value{
-A one-row tibble with the response-contract columns.
+A one-row tibble with the columns listed above.
 }
 \description{
-Turns a single \link{llmr_response} (or a caught error) into a one-row tibble with
-the columns the LLMR family treats as the response contract:
-\code{response_text}, \code{response_id}, \code{provider}, \code{model}, \code{model_version},
-\code{finish_reason}, \code{sent_tokens}, \code{rec_tokens}, \code{total_tokens},
-\code{reasoning_tokens}, \code{cached_tokens}, \code{success}, \code{error_message},
-\code{duration_s}, \code{created_at}, and \code{request_hash}. It is the canonical flattening
-path: reuse it rather than reaching into a response's fields, so a sealed
-archive or an audit reconstructs the same columns everywhere.
+\code{llm_response_record()} converts one \link{llmr_response} or a caught error to a
+one-row tibble with the columns \code{response_text}, \code{response_id}, \code{provider},
+\code{model}, \code{model_version}, \code{finish_reason}, \code{sent_tokens}, \code{rec_tokens},
+\code{total_tokens}, \code{reasoning_tokens}, \code{cached_tokens}, \code{success},
+\code{error_message}, \code{duration_s} and \code{created_at}.
 }
 \details{
-A failure is a record, not a gap. Pass a caught condition (or any non-response
-object) as \code{error}, or as \code{x}, and the row carries \code{success = FALSE} with the
-message in \code{error_message}; the call is never silently dropped.
+Pass a caught condition or another non-response object as \code{error} or \code{x}
+to record a failed call. The row contains \code{success = FALSE} and the message
+in \code{error_message}.
 }
 \examples{
 r <- structure(
@@ -63,5 +56,5 @@ llm_response_record(r)
 llm_response_record(simpleError("boom"))
 }
 \seealso{
-\code{\link[=llm_request_hash]{llm_request_hash()}}, \link{llmr_response}, \code{\link[=llm_usage]{llm_usage()}}
+\link{llmr_response}, \code{\link[=llm_usage]{llm_usage()}}
 }

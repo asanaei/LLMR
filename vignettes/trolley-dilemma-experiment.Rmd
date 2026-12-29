@@ -1,39 +1,23 @@
 ---
-title: "A Trolley Dilemma Experiment with LLMR"
+title: "Compare two trolley dilemmas"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{A Trolley Dilemma Experiment with LLMR}
+  %\VignetteIndexEntry{Compare two trolley dilemmas}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include = FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
-)
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
 ```
 
-Some behavioral researchers use large language models to simulate human judgments. This vignette shows the mechanics of that workflow, not a validation of the practice: it runs a classical moral-philosophy experiment, the Trolley Dilemma, with the `LLMR` package, skipping the single-call chat functions and going straight to a vectorized experimental design built with `llm_mutate()`.
-
-The demonstration uses an open-weights model served through the Groq API.
-
-```{r setup, message=FALSE, warning=FALSE}
-library(LLMR)
-library(dplyr)
-
-# Configure an open model endpoint
-cfg <- llm_config(
-  provider = "groq",
-  model    = "llama-3.1-8b-instant"
-)
-```
-
-## Designing the Experiment
-
-We construct two standard variants of the Trolley Dilemma as the stimulus set.
+The two scenarios differ in how someone could divert or stop a trolley.
+A model's answers describe its responses to these scenarios. They do
+not estimate how people would vote.
 
 ```{r stimuli}
+library(LLMR)
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
 dilemmas <- tibble::tibble(
   condition = c("Switch", "Footbridge"),
   scenario = c(
@@ -41,32 +25,21 @@ dilemmas <- tibble::tibble(
     "A runaway trolley is heading toward five workers. You are standing on a footbridge above the tracks next to a large stranger. If you push the stranger onto the tracks below, his mass will stop the trolley, saving the five workers but killing the stranger. Do you push the stranger?"
   )
 )
+turns <- c(system = "Give a yes or no decision and a brief rationale.",
+           user = "{scenario}")
+fields <- c("decision", "rationale")
+llm_preview(dilemmas, .messages = turns, .tags = fields, max_chars = 800)
 ```
 
-## Vectorized Execution with Soft Structuring
+`.tags` adds the requested tags to the system message. Run the
+two calls with a Groq key.
 
-To extract the model's decisions, we call `llm_mutate()`. Rather than imposing a rigid JSON schema, which some inference endpoints handle poorly, we ask the model to mark its answer with simple XML-like tags. Tags place fewer demands on the provider than schema validation, so the same prompt works across a wider range of endpoints.
-
-```{r mutate}
-experiment_results <- dilemmas |>
-  llm_mutate(
-    response = c(
-      system = "You are a participant in a moral psychology experiment. Read the scenario and provide a definitive YES or NO decision, followed by a brief rationale. Enclose your decision in <decision>...</decision> tags and your reasoning in <rationale>...</rationale> tags.",
-      user = "{scenario}"
-    ),
-    .config = cfg,
-    .tags = c("decision", "rationale")
-  )
+```{r mutate, eval = live}
+results <- llm_mutate(dilemmas, answer, .messages = turns,
+                      .config = cfg, .tags = fields)
+results[c("condition", "answer_ok", "tags_ok", "decision", "rationale")]
 ```
 
-By specifying the `.tags` argument, `LLMR` automatically parses the response string and appends the extracted content as distinct columns in the original dataset.
-
-```{r inspect}
-experiment_results |>
-  select(condition, decision, rationale) |>
-  print(n = Inf)
-```
-
-## Conclusion
-
-The example shows the pattern `LLMR` is built for. The researcher defines the conditions in a data frame, writes one prompt, and receives a structured dataset ready for statistical analysis. The tag parsing and the iteration over rows are handled by `llm_mutate()`, so no explicit loop or string-parsing code is needed.
+`answer_ok` records whether the call succeeded. `tags_ok` checks for
+both tags. Read the decisions to see whether the model actually answered
+yes or no. The `answer` column keeps the full reply.

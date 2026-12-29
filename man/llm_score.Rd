@@ -42,28 +42,28 @@ A tibble with one row per token of \code{continuation}: \code{pos}, \code{id},
 \code{token}, \code{bytes}, \code{logprob}, \code{prob}, \code{rank} (the token's rank among the
 alternatives, \code{NA} when below \code{top_n}), and \code{top} (a list of tibbles of
 the alternatives). Attributes \code{total_logprob} and \code{mean_logprob} give the
-sum and mean, and \code{llmr_local} the provenance and context.
+sum and mean, and \code{llmr_local} the source and context.
 }
 \description{
 Computes the log-probability of each token of \code{continuation} given the
-context before it, whether or not the model would have produced that
-text. The continuation is tokenized on its own and appended to the
-tokenized context; each token is scored by one request whose prompt is the
-context and the tokens before it, read from the model's distribution at
-that point (forcing the token does not change its value).
+context before it, whether or not the model would have produced that text.
+The continuation is tokenized on its own and appended to the tokenized
+context. Each token is scored by one request whose prompt contains the
+context and the tokens before it. The score is read from the model's
+distribution at that point (forcing the token does not change its value).
 }
 \details{
-The values come from processing each prefix afresh. The log-probabilities
-llama.cpp reports while generating the same tokens come from processing
-them one at a time, and the two differ by floating-point effects: by about
-1e-3 on Apple GPUs and by up to about 0.1 on the CPU. \code{cache = TRUE}
-reuses the previous request's work, which reproduces the generation values
-and is faster.
+The values come from processing the context and preceding tokens afresh
+for each token. When llama.cpp generates the same tokens one at a time,
+its reported log-probabilities differ because of floating-point effects,
+by about 1e-3 on Apple GPUs and up to about 0.1 on the CPU. \code{cache = TRUE}
+reuses work from the previous request, making it faster and reproducing
+the values from generation.
 }
 \examples{
-if (llm_local_ready("smollm2-135m")) {
-  cfg <- llm_config("llamacpp", "smollm2-135m")
-  llm_local_start("smollm2-135m", threads = 2)
+if (llm_local_ready("smollm2-360m")) {
+  cfg <- llm_config("llamacpp", "smollm2-360m")
+  llm_local_start("smollm2-360m", threads = 2)
   s <- llm_score(cfg, " Lyon.", prompt = "The capital of France is")
   attr(s, "total_logprob")
   llm_local_stop()

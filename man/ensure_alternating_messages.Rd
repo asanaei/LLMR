@@ -2,37 +2,35 @@
 % Please edit documentation in R/transcript_messages.R
 \name{ensure_alternating_messages}
 \alias{ensure_alternating_messages}
-\title{Make a message array provider-safe (alternating, user-leading)}
+\title{Make message roles alternate}
 \usage{
 ensure_alternating_messages(messages)
 }
 \arguments{
 \item{messages}{A list of message objects, each \code{list(role=, content=)}. Any
-number of leading \code{system} messages is allowed; they are merged into one
-system block (most providers take system as a single top-level field).}
+number of leading \code{system} messages is allowed. They are merged into one
+system block; most providers take system as a single top-level field.}
 }
 \value{
 A list of message objects that strictly alternates roles after the
 merged leading \code{system} block, beginning with \code{user}.
 }
 \description{
-Some providers (Anthropic, Gemini) reject a message array whose first
-non-system turn is not \code{user}, or that contains two consecutive turns of the
-same role. \code{ensure_alternating_messages()} repairs an assembled array so it
-satisfies both constraints: it merges all leading \code{system} messages into one
-system block, merges any run of adjacent same-role messages into one (joining
-their content), and guarantees the first non-system message has role
-\code{"user"}.
+Some providers (Anthropic, Gemini) reject message arrays that start with a
+non-system role other than \code{user} or have consecutive messages with the same
+role. \code{ensure_alternating_messages()} merges leading \code{system} messages into
+one system block and joins the content of adjacent messages with the same
+role. It also makes sure the first non-system message has role \code{"user"}.
 }
 \details{
-This is the normalizer that makes hand-built multi-turn arrays (for example
-from \code{\link[=transcript_as_messages]{transcript_as_messages()}}) safe to send to any supported provider. It
-is a pure transformation: no network or file I/O.
+Use it to prepare hand-built multi-turn arrays, such as those from
+\code{\link[=transcript_as_messages]{transcript_as_messages()}}, for any supported provider. It does not use the
+network or read or write files.
 
-Merging assumes scalar character content: if two adjacent same-role messages
-carry non-scalar content (for example multimodal/list content), they cannot
-be concatenated and the function errors rather than corrupt them. Supply an
-array that is already alternating in that case.
+To merge messages, their content must be scalar character values. If two
+adjacent messages with the same role contain non-scalar content (for example
+multimodal/list content), the function errors. Supply an array that is
+already alternating in that case.
 }
 \examples{
 msgs <- list(

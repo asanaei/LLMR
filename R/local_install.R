@@ -1,17 +1,12 @@
-# local_install.R ---------------------------------------------------------------
-# One-call installation of a local model: the llama.cpp server binary for the
-# user's platform and the model's GGUF file, both downloaded only when the user
-# asks, verified against pinned sha256 values, and recorded in a manifest so a
-# second call makes no network request. Nothing here runs at install or load
-# time of LLMR.
+# Install verified model files and record them in the local manifest.
 
 #' Directory holding local models and the llama.cpp server
 #'
-#' Local models, the llama.cpp server binary, server logs, and a manifest of
-#' what is installed live in one directory. It is, in order of precedence, the
-#' `llmr.local_dir` option, the `LLMR_LOCAL_DIR` environment variable, or the
-#' user cache directory that [tools::R_user_dir()] reports for LLMR. Files
-#' there can be removed with [llm_local_uninstall()].
+#' The directory holds local models, the llama.cpp server binary, server
+#' logs, and a manifest of what is installed. Its location is the
+#' `llmr.local_dir` option, the `LLMR_LOCAL_DIR` environment variable, or
+#' the user cache directory reported by [tools::R_user_dir()] for LLMR, in
+#' that order. Use [llm_local_uninstall()] to remove files from it.
 #'
 #' @return The directory path (it may not exist yet).
 #' @seealso [llm_local_install()], [llm_local_uninstall()]
@@ -25,29 +20,36 @@ llm_local_dir <- function() {
   normalizePath(path.expand(d), winslash = "/", mustWork = FALSE)
 }
 
-# ---- manifest -------------------------------------------------------------------
-
 .llmr_local_manifest_path <- function(dir) file.path(dir, "manifest.json")
 
 .llmr_local_manifest_read <- function(dir = llm_local_dir()) {
   p <- .llmr_local_manifest_path(dir)
   if (!file.exists(p)) return(list(runtime = NULL, models = list()))
   m <- tryCatch(jsonlite::fromJSON(p, simplifyVector = FALSE), error = function(e) e)
-  if (inherits(m, "error")) {
-    stop(sprintf("The local model manifest %s cannot be read (%s). Remove it, or run llm_local_uninstall(all = TRUE), and install again.",
-                 p, conditionMessage(m)), call. = FALSE)
+  if (!is.list(m) || inherits(m, "error") || (!is.null(m$models) && !is.list(m$models))) {
+    stop(sprintf("The local model manifest %s cannot be read. Check the file or restore a backup.", p),
+         call. = FALSE)
   }
   m$models <- m$models %||% list()
   m
 }
 
-.llmr_local_manifest_write <- function(m, dir) {
+.llmr_local_manifest_write <- function(m, dir, retry = NULL) {
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   p <- .llmr_local_manifest_path(dir)
   tmp <- paste0(p, ".tmp")
-  writeLines(jsonlite::toJSON(m, auto_unbox = TRUE, pretty = TRUE, null = "null", digits = NA), tmp)
-  if (!file.rename(tmp, p)) {
-    file.copy(tmp, p, overwrite = TRUE); unlink(tmp)
+  on.exit(unlink(tmp))
+  json <- jsonlite::toJSON(m, auto_unbox = TRUE, pretty = TRUE, null = "null", na = "null", digits = NA)
+  bytes <- charToRaw(enc2utf8(paste0(json, "\n")))
+  # A short write must never replace a readable manifest.
+  saved <- tryCatch({
+    writeBin(bytes, tmp)
+    isTRUE(file.size(tmp) == length(bytes)) && file.rename(tmp, p)
+  }, warning = function(w) FALSE, error = function(e) FALSE)
+  if (!saved) {
+    msg <- paste("Cannot save the installation record.", .llmr_local_space(dir))
+    if (!is.null(retry)) msg <- paste0(msg, " No partial file kept.\n", retry)
+    rlang::abort(msg, class = "llmr_local_install_error")
   }
   invisible(m)
 }
@@ -61,15 +63,10 @@ llm_local_dir <- function() {
 
 .llmr_local_runtime_present <- function(man, dir) {
   r <- man$runtime
-  !is.null(r) && identical(r$build, .llmr_local_runtime$build) &&
-    file.exists(file.path(dir, r$server))
+  !is.null(r$server) && file.exists(file.path(dir, r$server))
 }
 
-# ---- platform ------------------------------------------------------------------
-
-# The llama.cpp asset for this machine. The server is a separate process, so an
-# R running under Rosetta on Apple silicon still gets the native arm64 build
-# with Metal.
+# A translated R session on Apple silicon can still run a native arm64 server.
 .llmr_local_platform <- function(device = c("auto", "cpu", "vulkan"),
                                  sys = Sys.info()[["sysname"]],
                                  machine = Sys.info()[["machine"]],
@@ -92,8 +89,8 @@ llm_local_dir <- function() {
   arch <- if (arm) "arm64" else "x64"
   key <- switch(sys,
     Darwin  = paste0("macos-", arch),
-    Linux   = if (device == "vulkan") paste0("ubuntu-vulkan-", arch) else paste0("ubuntu-", arch),
-    Windows = if (device == "vulkan") paste0("win-vulkan-", arch) else paste0("win-cpu-", arch),
+    Linux   = if (device == "cpu") paste0("ubuntu-", arch) else paste0("ubuntu-vulkan-", arch),
+    Windows = if (device == "cpu") paste0("win-cpu-", arch) else paste0("win-vulkan-", arch),
     stop(sprintf("Local models are not available on %s; llama.cpp publishes builds for macOS, Linux, and Windows.", sys),
          call. = FALSE)
   )
@@ -122,130 +119,116 @@ llm_local_dir <- function() {
   invisible(TRUE)
 }
 
-# ---- downloads -----------------------------------------------------------------
-
 .llmr_sha256 <- function(path) digest::digest(file = path, algo = "sha256")
 
-# Download `url` to `dest` through a resumable partial file, then check size
-# and sha256 before moving it into place. A mismatch deletes the partial file.
+# Keep the requested address in recovery commands even when the local
+# name is different. Deparse the values so quotes in a path are safe.
+.llmr_install_line <- function(model, dir = NULL, device = "auto", force = FALSE, verify = FALSE) {
+  if (inherits(model, "llmr_local_model")) {
+    fields <- intersect(names(formals(llm_local_model)), names(model))
+    values <- Filter(function(x) length(x) && !all(is.na(x)), unclass(model)[fields])
+    if (identical(values$revision, "main")) values$revision <- NULL
+    if (isFALSE(values$base)) values$base <- NULL
+    if (identical(values$ctx, if (values$kind == "embedding") 8192L else 4096L)) values$ctx <- NULL
+    model <- as.call(c(list(quote(llm_local_model)), values))
+  }
+  args <- list(model, accept_license = TRUE)
+  if (!is.null(dir) && !identical(dir, llm_local_dir())) args$dir <- dir
+  if (device != "auto") args$device <- device
+  if (force) args$force <- TRUE
+  if (verify) args$verify <- TRUE
+  paste(deparse(as.call(c(list(quote(llm_local_install)), args)), width.cutoff = 500L), collapse = " ")
+}
+
+# On Unix the available column excludes space reserved for the system.
+#' @importFrom ps ps_disk_usage
+#' @noRd
+.llmr_local_space <- function(dir) {
+  while (!dir.exists(dir) && dirname(dir) != dir) dir <- dirname(dir)
+  available <- tryCatch({
+    if (.Platform$OS.type == "windows") {
+      ps_disk_usage(dir)$available[1]
+    } else {
+      row <- tail(system2("df", c("-Pk", shQuote(normalizePath(dir))), stdout = TRUE, stderr = FALSE), 1)
+      as.numeric(sub("^.*[[:space:]]([0-9]+)[[:space:]]+[0-9]+%[[:space:]].*$", "\\1", row)) * 1024
+    }
+  }, warning = function(w) NA_real_, error = function(e) NA_real_)
+  space <- if (isTRUE(is.finite(available))) sprintf("%.1f MB free.", available / 1e6)
+           else "Free space unknown."
+  paste(space, "Check disk space and write permissions.")
+}
+
 .llmr_local_download <- function(url, dest, sha256, size = NULL, quiet = FALSE,
-                                 timeout = 3600) {
-  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+                                 timeout = 3600, retry = NULL) {
   part <- paste0(dest, ".part")
-  # A partial file that is already complete (R stopped before it was checked)
-  # goes straight to the checks; asking the server to resume it would only
-  # return "range not satisfiable".
-  complete <- file.exists(part) && !is.null(size) && !is.na(size) &&
-    file.size(part) >= as.numeric(size)
+  if (is.null(retry)) {
+    retry <- if (startsWith(url, "https://huggingface.co/")) {
+      .llmr_install_line(sub("/resolve/[^/]+/", "/", sub("^https://huggingface.co/", "", url)))
+    } else paste(deparse(match.call()), collapse = " ")
+  }
+  fail <- function(reason, discard = FALSE, write = FALSE) {
+    if (discard) unlink(part)
+    kept <- isTRUE(file.size(part) > 0)
+    state <- if (kept) "Partial file kept." else "No partial file kept."
+    hint <- if (write) .llmr_local_space(dirname(dest)) else NULL
+    rlang::abort(paste0(paste(c(reason, state, hint), collapse = " "), "\n", retry),
+                 class = "llmr_local_install_error")
+  }
+  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(dirname(dest))) fail("Cannot create the download folder.", write = TRUE)
+  complete <- !is.null(size) && isTRUE(file.size(part) >= size)
   if (!complete) {
-    res <- curl::multi_download(url, part, resume = TRUE, progress = !quiet,
-                                timeout = timeout)
-    status <- res$status_code[1]
-    ok <- isTRUE(res$success[1]) && file.exists(part) &&
-      (isTRUE(status %in% c(200L, 206L)) || startsWith(url, "file://"))
-  } else {
-    ok <- TRUE
+    res <- tryCatch(curl::multi_download(url, part, resume = TRUE, progress = !quiet, timeout = timeout),
+                    error = function(e) list(error = conditionMessage(e)))
+    status <- res$status_code[1] %||% NA_integer_
+    ok <- status %in% c(200L, 206L) || startsWith(url, "file://")
+    if (!isTRUE(res$success[1]) || !ok || !file.exists(part)) {
+      why <- res$error[1] %||% ""
+      if (isTRUE(grepl("writ|disk|space|permission|open file", why, ignore.case = TRUE))) {
+        fail("Cannot write the download.", write = TRUE, discard = !ok)
+      }
+      if (!ok && isTRUE(status >= 400)) {
+        fail(sprintf("Download failed (HTTP %d).", status), discard = TRUE)
+      }
+      fail("Download interrupted. Check your connection.", discard = !ok)
+    }
   }
-  if (!ok) {
-    if (!isTRUE(status %in% c(200L, 206L))) unlink(part)
-    why <- res$error[1]
-    stop(sprintf("Download of %s failed%s%s. Rerun llm_local_install() to resume it.",
-                 url, if (!is.na(status)) sprintf(" (HTTP %s)", status) else "",
-                 if (!is.na(why) && nzchar(why)) paste0(": ", why) else ""),
-         call. = FALSE)
+  if (!is.null(size) && !is.na(size) && !isTRUE(file.size(part) == size)) {
+    fail(sprintf("Received %s bytes. %s were expected.", file.size(part), size), discard = TRUE)
   }
-  if (!is.null(size) && !is.na(size) && file.size(part) != as.numeric(size)) {
-    got <- file.size(part)
-    unlink(part)
-    stop(sprintf("The file from %s has %s bytes where %s were expected; it was deleted.",
-                 url, format(got, big.mark = ","), format(as.numeric(size), big.mark = ",")),
-         call. = FALSE)
-  }
-  got <- .llmr_sha256(part)
-  if (!identical(got, tolower(sha256))) {
-    unlink(part)
-    stop(sprintf("The file from %s failed its checksum (sha256 %s, expected %s); it was deleted.",
-                 url, got, sha256), call. = FALSE)
-  }
-  if (!file.rename(part, dest)) {
-    file.copy(part, dest, overwrite = TRUE)
-    unlink(part)
-  }
+  got <- tryCatch(.llmr_sha256(part), error = function(e) fail("Cannot read the download.", write = TRUE))
+  if (!identical(got, tolower(sha256))) fail("The file failed its checksum.", discard = TRUE)
+  if (!suppressWarnings(file.rename(part, dest))) fail("Cannot save the download.", write = TRUE)
   invisible(dest)
 }
 
 .llmr_hf_url <- function(repo, revision, file) {
-  sprintf("https://huggingface.co/%s/resolve/%s/%s", repo, revision, utils::URLencode(file))
+  sprintf("https://huggingface.co/%s/resolve/%s/%s", repo, revision, .llmr_hf_path(file))
 }
 
-# Fill a custom model's revision, sha256, size, and license from the Hugging
-# Face API, so the file is pinned from the first install on.
-.llmr_local_resolve_spec <- function(spec) {
-  need_rev <- !grepl("^[0-9a-f]{40}$", spec$revision %||% "")
-  if (!need_rev && !is.null(spec$sha256) && !is.null(spec$size) && !is.null(spec$license)) {
-    return(spec)
-  }
-  api <- sprintf("https://huggingface.co/api/models/%s/revision/%s", spec$repo,
-                 utils::URLencode(spec$revision %||% "main", reserved = TRUE))
-  info <- tryCatch(jsonlite::fromJSON(api, simplifyVector = FALSE), error = function(e) e)
-  if (inherits(info, "error")) {
-    stop(sprintf("Cannot read %s from the Hugging Face API (%s). Supply `revision`, `sha256`, `size`, and `license` to llm_local_model() to install without it.",
-                 spec$repo, conditionMessage(info)), call. = FALSE)
-  }
-  if (isTRUE(info$gated) || is.character(info$gated)) {
-    stop(sprintf("%s is gated on Hugging Face and needs an account and accepted terms; LLMR does not download gated models.",
-                 spec$repo), call. = FALSE)
-  }
-  spec$revision <- info$sha
-  sib <- Filter(function(s) identical(s$rfilename, spec$file), info$siblings %||% list())
-  tree <- tryCatch(jsonlite::fromJSON(sprintf("https://huggingface.co/api/models/%s/tree/%s",
-                                              spec$repo, info$sha), simplifyVector = FALSE),
-                   error = function(e) list())
-  entry <- Filter(function(t) identical(t$path, spec$file), tree)
-  if (!length(sib) && !length(entry)) {
-    stop(sprintf("%s has no file named %s at commit %s.", spec$repo, spec$file, info$sha), call. = FALSE)
-  }
-  lfs <- if (length(entry)) entry[[1]]$lfs else NULL
-  if (is.null(spec$sha256)) {
-    if (is.null(lfs$oid)) stop(sprintf("Hugging Face reports no sha256 for %s; supply `sha256`.", spec$file), call. = FALSE)
-    spec$sha256 <- lfs$oid
-  }
-  if (is.null(spec$size)) spec$size <- lfs$size %||% entry[[1]]$size
-  if (is.null(spec$license)) {
-    lic <- info$cardData$license %||% NULL
-    spec$license <- if (is.null(lic)) "not stated in the repository metadata" else paste(unlist(lic), collapse = ", ")
-  }
-  spec
-}
-
-# ---- consent -------------------------------------------------------------------
-
-.llmr_local_consent <- function(items, accept_license) {
+.llmr_local_consent <- function(items, accept_license, retry) {
   if (!length(items)) return(invisible(TRUE))
   lines <- vapply(items, function(it) sprintf(
     "  %s: %s MB from %s\n    license: %s (%s)%s",
-    it$label, format(round(as.numeric(it$size) / 1e6), big.mark = ","), it$source,
+    it$label, format(round(as.numeric(it$size) / 1e6), big.mark = ",", decimal.mark = "."), it$source,
     it$license, it$license_url,
     if (!is.null(it$note) && nzchar(it$note %||% "")) paste0("\n    ", it$note) else ""), "")
   total <- sum(vapply(items, function(it) as.numeric(it$size), 0)) / 1e6
-  msg <- paste0("llm_local_install() will download:\n", paste(lines, collapse = "\n"),
-                sprintf("\nTotal: %s MB, saved under %s.", format(round(total), big.mark = ","),
+  msg <- paste0("Files to download:\n", paste(lines, collapse = "\n"),
+                sprintf("\nTotal: %s MB, saved under %s.", format(round(total), big.mark = ",", decimal.mark = "."),
                         items[[1]]$dir))
   if (isTRUE(accept_license)) {
     message(msg)
     return(invisible(TRUE))
   }
-  if (!interactive()) {
-    stop(paste0(msg, "\nDownloading requires agreeing to these licenses: call ",
-                "llm_local_install(..., accept_license = TRUE)."), call. = FALSE)
+  if (!.llmr_local_console()) {
+    rlang::abort(paste0(msg, "\nTo accept the licenses, run\n", retry), class = "llmr_local_install_error")
   }
   message(msg)
   ans <- utils::askYesNo("Download these files and accept their licenses?", default = FALSE)
-  if (!isTRUE(ans)) stop("Nothing was downloaded.", call. = FALSE)
+  if (!isTRUE(ans)) rlang::abort("Download canceled.", class = "llmr_local_declined")
   invisible(TRUE)
 }
-
-# ---- runtime -------------------------------------------------------------------
 
 .llmr_local_find_server <- function(root) {
   hits <- list.files(root, pattern = "^llama-server(\\.exe)?$", recursive = TRUE, full.names = TRUE)
@@ -272,8 +255,7 @@ llm_local_dir <- function() {
   server
 }
 
-# Run the server once with --version, so a binary that cannot start on this
-# system fails at install time with a reason, not later inside a model call.
+# Running --version detects startup failures during installation.
 .llmr_local_smoke <- function(server, sys) {
   res <- tryCatch(processx::run(server, "--version", error_on_status = FALSE, timeout = 60),
                   error = function(e) list(status = -1L, stdout = "", stderr = conditionMessage(e)))
@@ -293,47 +275,107 @@ llm_local_dir <- function() {
 
 #' Install a local model and the llama.cpp server
 #'
-#' Downloads what a local model needs and records it, so that
-#' `llm_config("llamacpp", model)` works offline from then on: the llama.cpp
-#' server program for this computer's platform (from the official llama.cpp
-#' releases on GitHub) and the model's GGUF file (from Hugging Face). Each file
-#' is pinned to an exact version and checked against its sha256 after download;
-#' a file that fails the check is deleted. Before downloading, the function
-#' lists every file with its size, source, and license, and asks for
-#' agreement; in a non-interactive session `accept_license = TRUE` gives that
-#' agreement. Files already present are not downloaded again, so a second call
-#' makes no network request. Nothing is downloaded at any other time.
+#' Run `llm_local_install()` at the R console to choose a model. Generation
+#' models write text. Embedding models turn text into vectors you can compare.
+#' A base model continues text and may give poor answers in a conversation.
+#' For a first chat, try `"gemma-3-270m"` (292 MB). For English embeddings,
+#' try `"mxbai-embed-xsmall"` (31 MB). [llm_local_models()] lists all
+#' fifteen choices and their sizes. A script that omits `model` installs
+#' `"qwen3-0.6b"` (639 MB).
 #'
-#' The server runs on this computer, listens only on `127.0.0.1`, and requires
-#' a key generated for each session. It starts on the first call that needs
-#' it and stops when R exits (see [llm_local_start()]). On macOS with Apple
-#' silicon it uses the GPU through Metal; elsewhere it uses the CPU, or a GPU
-#' through Vulkan with `device = "vulkan"` on Linux and Windows.
+#' The server adds about 13 to 39 MB to the download, depending on the
+#' system. [llm_local_dir()] gives the destination, normally R's cache
+#' folder for LLMR. Use `llm_local_uninstall("gemma-3-270m")` to remove
+#' one model. Use `llm_local_uninstall(all = TRUE)` to remove every model
+#' along with the server and logs.
 #'
-#' @param model A model name from [llm_local_models()], or a specification
-#'   from [llm_local_model()] for another GGUF file on Hugging Face. `NULL`
-#'   installs only the server.
-#' @param accept_license `TRUE` to agree to the licenses of the downloaded
-#'   files without being asked, as a non-interactive session requires.
-#' @param device `"auto"` (Metal on Apple silicon, otherwise CPU), `"cpu"`, or
-#'   `"vulkan"` (Linux and Windows).
-#' @param dir Directory for the files; see [llm_local_dir()].
+#' LLMR lists each download with its size, source and license. It downloads
+#' files only with your agreement. It checks the size and SHA-256 checksum
+#' of each file and records the exact version. You can use the model offline.
+#' LLMR keeps using an installed server until an installation calls for a
+#' different build.
+#'
+#' A call that needs a missing model or server offers the same downloads
+#' at the console. Scripts and workers stop with the command to run first.
+#' The same applies in a knitted document or Shiny app. [call_llm_par()]
+#' checks in the main R session before sending work to workers.
+#'
+#' LLMR tries the model on the processor and, when available, the first
+#' graphics device that llama.cpp lists. LLMR chooses once at installation.
+#' It uses the graphics device unless the processor is at least 20 percent
+#' faster, the answers disagree or the graphics device fails. If the trial
+#' stops early, the next installation or start retries it. Run
+#' [llm_local_status()] to see the choice. Set `device = "cpu"` or
+#' `device = "gpu"` in [llm_local_start()] to change it.
+#'
+#' @section Installing a model that is not on the list:
+#' [Hugging Face](https://huggingface.co/models) hosts models. A repository
+#' is a page with the model's description and files. LLMR needs a GGUF
+#' file because llama.cpp reads the weights and settings in that format.
+#'
+#' Type the model name into the search box and select the GGUF filter.
+#' Look for a repository ending in `-GGUF` on the maker's page. Use a file
+#' from the maker when possible. The llama.cpp project also publishes
+#' conversions under `ggml-org`. Choose a public file that needs no account.
+#'
+#' Choose Other at the console and paste one of these addresses without
+#' quotes. On the [model page](https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1),
+#' the heading gives the account and repository names. Open Files and
+#' versions, then open the gguf folder. Copy the file's page address
+#' or its download link.
+#'
+#' \preformatted{
+#' mixedbread-ai/mxbai-embed-xsmall-v1
+#' https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1
+#' https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/tree/main
+#' mixedbread-ai/mxbai-embed-xsmall-v1:Q8_0
+#' mixedbread-ai/mxbai-embed-xsmall-v1/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+#' https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/blob/main/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+#' https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/resolve/main/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+#' }
+#'
+#' The suffix `:Q8_0` selects a format. The file path includes any
+#' folders inside the repository. LLMR first looks for an installed
+#' match. Use the model name if several installed files match. For
+#' several matches online, choose a file from the menu. In a script
+#' LLMR stops and lists the commands for individual files. Choose a
+#' single model file on the main branch. LLMR skips split files and
+#' `mmproj` files.
+#'
+#' The number after Q gives the approximate bits per weight. A `Q4_K_M`
+#' file is smaller than a `Q8_0` file of the same model and may lose some
+#' accuracy. Allow at least the file size in free memory, plus room for
+#' the server and the text it processes. Shorten `ctx` or reduce `parallel`
+#' in [llm_local_start()] if memory is tight.
+#'
+#' Use [llm_local_model()] to set a name or context length, supply task
+#' prefixes, or specify `kind` when the repository leaves it unclear.
+#'
+#' @param model A name from [llm_local_models()], a Hugging Face address,
+#'   or a specification from [llm_local_model()]. `NULL` installs only the server.
+#' @param accept_license `TRUE` accepts the licenses without a question.
+#'   Scripts must set this to download files.
+#' @param device `"auto"` installs the Vulkan build on Linux and Windows.
+#'   `"vulkan"` selects the same build there. `"cpu"` selects the smaller
+#'   processor build. macOS has one build per architecture and supports
+#'   Metal on Apple silicon. `"cpu"` tests only the processor.
+#' @param dir Directory for the files. See [llm_local_dir()].
 #' @param verify If `TRUE`, recompute the sha256 of files already installed.
 #' @param force If `TRUE`, download again even when the files are present.
 #' @param quiet If `TRUE`, show no download progress.
 #' @param timeout Seconds allowed for each download.
-#' @return The model name, invisibly.
+#' @return The model name invisibly, or `NULL` for the server alone.
 #' @seealso [llm_local_models()], [llm_local_status()], [llm_local_uninstall()],
 #'   [llm_next_token()], [llm_continue()], [llm_score()]
 #' @examples
 #' \dontrun{
-#' llm_local_install("qwen3-0.6b")
-#' cfg <- llm_config("llamacpp", "qwen3-0.6b", temperature = 0)
+#' llm_local_install("gemma-3-270m")
+#' cfg <- llm_config("llamacpp", "gemma-3-270m", temperature = 0)
 #' call_llm(cfg, "What is the capital of France? One word.")
 #'
-#' llm_local_install("bge-m3")
-#' X <- get_batched_embeddings(c("budget", "\u0628\u0648\u062f\u062c\u0647"),
-#'                             llm_config("llamacpp", "bge-m3"))
+#' name <- llm_local_install("mixedbread-ai/mxbai-embed-xsmall-v1:Q8_0")
+#' get_batched_embeddings(c("A rainy day", "It is raining"),
+#'                        llm_config("llamacpp", name))
 #' }
 #' @export
 llm_local_install <- function(model = "qwen3-0.6b", accept_license = FALSE,
@@ -346,34 +388,66 @@ llm_local_install <- function(model = "qwen3-0.6b", accept_license = FALSE,
   dir <- normalizePath(path.expand(dir), winslash = "/", mustWork = FALSE)
   man <- .llmr_local_manifest_read(dir)
 
-  # what is wanted
-  spec <- NULL
-  if (inherits(model, "llmr_local_model")) {
-    spec <- model
-    model <- spec$name
+  if (missing(model) && .llmr_local_console()) {
     reg <- .llmr_local_registry_list()
-    if (model %in% names(reg)) {
-      stop(sprintf("\"%s\" is the name of a registry model; give the custom model another `name`.", model),
-           call. = FALSE)
-    }
+    labels <- vapply(names(reg), function(nm) {
+      e <- reg[[nm]]
+      group <- if (e$kind == "embedding") "Embedding" else if (e$base) "Generation (base)" else "Generation"
+      sprintf("%s: %s (%d MB, %s, %s)", group, nm, round(e$size / 1e6), e$languages, e$license)
+    }, "")
+    i <- .llmr_local_choose(c(labels, "Other: a model from Hugging Face, by its address"),
+                            "Choose a local model")
+    if (i <= length(reg)) {
+      model <- .llmr_local_pinned(reg[[i]]$repo, reg[[i]]$file)
+      attr(model, "address") <- names(reg)[i]
+    } else model <- readline("Hugging Face model address: ")
   }
-  entry <- if (is.null(model)) NULL else if (!is.null(spec)) NULL else .llmr_local_entry(model, dir)
+  requested <- attr(model, "address", exact = TRUE) %||% model
+  retry <- .llmr_install_line(requested, dir, device, force, verify)
+  if (is.character(model) && length(model) == 1L && !is.na(model)) {
+    if (model %in% names(.llmr_local_legacy)) {
+      address <- .llmr_local_legacy[[model]]$address
+      rlang::abort(paste0("The file for ", model, " did not come from the model's maker. To install it by address, run\n",
+                          .llmr_install_line(address, dir, device, force, verify)), class = "llmr_local_install_error")
+    }
+    addr <- if (grepl("/", model, fixed = TRUE)) .llmr_hf_address(model)
+    model <- .llmr_local_name(model, dir, man$models, addr)
+    if (grepl("/", model, fixed = TRUE)) model <- .llmr_local_resolve_spec(model, addr)
+  }
+
+  entry <- NULL
+  if (inherits(model, "llmr_local_model")) {
+    entry <- model
+    attr(entry, "address") <- NULL
+    model <- entry$name
+    existing <- man$models[[model]]
+    reserved <- c(names(.llmr_local_registry_list()), names(.llmr_local_legacy))
+    same <- identical(existing$repo, entry$repo) && identical(existing$file, entry$file)
+    if (!same && (!is.null(existing) || (isTRUE(entry$custom) && model %in% reserved))) {
+      taken <- c(reserved, names(man$models))
+      free <- tail(make.unique(c(taken, substr(model, 1, 88)), sep = "-"), 1L)
+      alternative <- if (isTRUE(entry$custom)) entry else llm_local_model(entry$repo, entry$file, kind = entry$kind)
+      alternative$name <- free
+      rlang::abort(paste0('"', model, '" names another file. Use a free name.\n',
+                          .llmr_install_line(alternative, dir, device)), class = "llmr_local_install_error")
+    }
+  } else if (!is.null(model)) {
+    entry <- .llmr_local_entry(model, dir, man)
+  }
 
   need_runtime <- force || !.llmr_local_runtime_present(man, dir) ||
+    !identical(man$runtime$build, .llmr_local_runtime$build) ||
     !identical(man$runtime$asset %||% "", plat$key)
   need_model <- !is.null(model) &&
     (force || !.llmr_local_model_present(man, model, dir))
 
-  if (!is.null(spec) && need_model) {
-    spec <- .llmr_local_resolve_spec(spec)
-    entry <- unclass(spec)
-  }
-
-  # verify what is present
   if (isTRUE(verify) && !need_runtime) {
     a <- .llmr_local_runtime$assets[[man$runtime$asset]]
     arch_file <- file.path(dir, man$runtime$archive)
-    if (file.exists(arch_file) && !identical(.llmr_sha256(arch_file), a$sha256)) need_runtime <- TRUE
+    if (!isTRUE(file.exists(arch_file)) || !identical(.llmr_sha256(arch_file), a$sha256)) {
+      warning("Cannot verify the installed archive. LLMR needs a fresh copy.", call. = FALSE)
+      need_runtime <- TRUE
+    }
   }
   if (isTRUE(verify) && !is.null(model) && !need_model) {
     m <- man$models[[model]]
@@ -381,7 +455,6 @@ llm_local_install <- function(model = "qwen3-0.6b", accept_license = FALSE,
       warning(sprintf("The installed file for %s failed its checksum; downloading it again.", model),
               call. = FALSE)
       need_model <- TRUE
-      entry <- entry %||% m$spec %||% .llmr_local_entry(model, dir)
     }
   }
 
@@ -389,21 +462,28 @@ llm_local_install <- function(model = "qwen3-0.6b", accept_license = FALSE,
   if (need_runtime) {
     items[[length(items) + 1L]] <- list(
       label = sprintf("llama.cpp server %s (%s)", .llmr_local_runtime$release, plat$key),
-      size = plat$asset$size, source = paste0(.llmr_local_runtime$base_url, plat$asset$file),
+      size = plat$asset$size, source = "github.com/ggml-org/llama.cpp",
       license = .llmr_local_runtime$license, license_url = .llmr_local_runtime$license_url,
-      note = NULL, dir = dir)
+      note = if (!is.null(man$runtime) && !identical(man$runtime$build, .llmr_local_runtime$build))
+        sprintf("This replaces build %s (%s) with %s.",
+          man$runtime$build, man$runtime$asset, .llmr_local_runtime$build), dir = dir)
   }
   if (need_model) {
+    if (inherits(entry, "llmr_local_model")) entry <- unclass(.llmr_local_resolve_spec(entry))
     items[[length(items) + 1L]] <- list(
       label = sprintf("model %s (%s)", model, entry$file),
       size = entry$size, source = sprintf("huggingface.co/%s at %s", entry$repo, substr(entry$revision, 1, 12)),
-      license = entry$license, license_url = entry$license_url, note = entry$note, dir = dir)
+      license = entry$license, license_url = entry$license_url,
+      note = if (isTRUE(grepl("restrict|commercial|prohibited", entry$note, ignore.case = TRUE))) entry$note,
+      dir = dir)
   }
-  if (!length(items)) {
+  previous <- if (!is.null(model)) man$models[[model]]$trial
+  retry_trial <- isTRUE(previous$unfinished) || !is.null(previous$error)
+  if (!length(items) && !retry_trial) {
     if (!quiet) message(sprintf("%s is installed in %s.", model %||% "The llama.cpp server", dir))
     return(invisible(model))
   }
-  .llmr_local_consent(items, accept_license)
+  .llmr_local_consent(items, accept_license, retry)
   accepted <- format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")
 
   if (need_runtime) {
@@ -412,62 +492,67 @@ llm_local_install <- function(model = "qwen3-0.6b", accept_license = FALSE,
     if (force || !file.exists(archive) || !identical(.llmr_sha256(archive), plat$asset$sha256)) {
       unlink(archive)
       .llmr_local_download(paste0(.llmr_local_runtime$base_url, plat$asset$file), archive,
-                           plat$asset$sha256, plat$asset$size, quiet = quiet, timeout = timeout)
+                           plat$asset$sha256, plat$asset$size, quiet = quiet, timeout = timeout, retry = retry)
     }
     exdir_rel <- file.path("runtime", paste0(.llmr_local_runtime$build, "-", plat$key))
     exdir <- file.path(dir, exdir_rel)
     server <- .llmr_local_unpack(archive, exdir)
     server_rel <- file.path(exdir_rel, substring(server, nchar(exdir) + 2L))
     .llmr_local_smoke(server, plat$sys)
-    # remove builds from earlier pins
-    old <- setdiff(list.files(file.path(dir, "runtime"), full.names = TRUE),
-                   c(exdir, archive))
-    unlink(old, recursive = TRUE)
+    # A running process can still depend on the libraries in its build folder.
     man$runtime <- list(build = .llmr_local_runtime$build, release = .llmr_local_runtime$release,
                         commit = .llmr_local_runtime$commit, asset = plat$key,
                         gpu = plat$asset$gpu, archive = archive_rel,
                         server = server_rel,
                         license = .llmr_local_runtime$license, accepted_at = accepted)
-    .llmr_local_manifest_write(man, dir)
+    .llmr_local_manifest_write(man, dir, retry)
   }
 
   if (need_model) {
-    rel <- file.path("models", model, basename(entry$file))
+    filename <- basename(entry$file)
+    if (!grepl("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$", filename)) filename <- "model.gguf"
+    rel <- file.path("models", model, filename)
     dest <- file.path(dir, rel)
-    unlink(dest)
+    llm_local_stop(model)
     .llmr_local_download(.llmr_hf_url(entry$repo, entry$revision, entry$file), dest,
-                         entry$sha256, entry$size, quiet = quiet, timeout = timeout)
+                         entry$sha256, entry$size, quiet = quiet, timeout = timeout, retry = retry)
     stale <- setdiff(list.files(file.path(dir, "models", model), full.names = TRUE), dest)
     unlink(stale, recursive = TRUE)
     rec <- list(repo = entry$repo, revision = entry$revision, file = entry$file,
                 sha256 = entry$sha256, size = entry$size, kind = entry$kind,
                 license = entry$license, path = rel, accepted_at = accepted,
-                custom = !is.null(spec))
-    if (!is.null(spec)) rec$spec <- entry
+                custom = isTRUE(entry$custom))
+    if (rec$custom) {
+      entry$prefixes <- as.list(entry$prefixes)
+      rec$spec <- entry
+    }
     man$models[[model]] <- rec
-    .llmr_local_manifest_write(man, dir)
   }
-  if (!quiet) message(sprintf("Installed%s in %s.", if (is.null(model)) "" else paste0(" ", model), dir))
+  if (!is.null(model)) .llmr_local_test(model, dir, man, device, retry)
   invisible(model)
 }
 
 #' Is a local model ready to use?
 #'
-#' Reports, without any network request, whether the llama.cpp server and
-#' (when named) a model are installed, so code can run local-model steps only
+#' Checks whether the llama.cpp server and, if named, a model are installed
+#' without making a network request. This lets code run local-model steps only
 #' where [llm_local_install()] has been run.
 #'
-#' @param model A model name, or `NULL` to ask about the server alone.
+#' @param model A model name or Hugging Face address. Use `NULL` to check the
+#'   server alone.
 #' @param dir The local model directory; see [llm_local_dir()].
-#' @return `TRUE` or `FALSE`.
+#' @return `TRUE` if the requested files are present and no trial is pending
+#'   or failed. Otherwise `FALSE`.
 #' @examples
-#' llm_local_ready("smollm2-135m")
+#' llm_local_ready("smollm2-360m")
 #' @export
 llm_local_ready <- function(model = NULL, dir = llm_local_dir()) {
-  man <- tryCatch(.llmr_local_manifest_read(dir), error = function(e) NULL)
-  if (is.null(man) || !.llmr_local_runtime_present(man, dir)) return(FALSE)
+  man <- .llmr_local_manifest_read(dir)
+  if (!.llmr_local_runtime_present(man, dir)) return(FALSE)
   if (is.null(model)) return(TRUE)
-  .llmr_local_model_present(man, model, dir)
+  name <- .llmr_local_name(model, dir, man$models)
+  trial <- man$models[[name]]$trial
+  .llmr_local_model_present(man, name, dir) && !isTRUE(trial$unfinished) && is.null(trial$error)
 }
 
 #' Remove local models or the llama.cpp server
@@ -475,7 +560,7 @@ llm_local_ready <- function(model = NULL, dir = llm_local_dir()) {
 #' Deletes installed model files, the server program, or everything in the
 #' local model directory, stopping any server that uses them first.
 #'
-#' @param models Names of the models to remove.
+#' @param models Names or Hugging Face addresses of the models to remove.
 #' @param runtime If `TRUE`, also remove the llama.cpp server program.
 #' @param all If `TRUE`, remove every model, the server program, and the logs,
 #'   and the directory itself when nothing else is left in it. Only a
@@ -507,6 +592,7 @@ llm_local_uninstall <- function(models = character(), runtime = FALSE, all = FAL
     stop("Name the models to remove, set `runtime = TRUE`, or set `all = TRUE`.", call. = FALSE)
   }
   man <- .llmr_local_manifest_read(dir)
+  models <- unique(vapply(models, .llmr_local_name, "", records = man$models, USE.NAMES = FALSE))
   unknown <- setdiff(models, names(man$models))
   if (length(unknown)) {
     stop(sprintf("Not installed: %s.", paste(unknown, collapse = ", ")), call. = FALSE)

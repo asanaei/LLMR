@@ -1,29 +1,29 @@
+# Resolve and mask API key references.
+
 #' Declare an API key sourced from an environment variable
 #'
-#' Reference an API key by the name of the environment variable that holds it,
-#' so the secret never appears in your R code or saved objects. Store the key in
-#' your shell profile or in `~/.Renviron` (e.g. `OPENAI_API_KEY=sk-...`).
+#' Refer to an API key by the name of its environment variable. This keeps the
+#' key out of your R code and saved objects. Store the key in your shell profile
+#' or in `~/.Renviron`.
 #'
-#' Best practice is to not pass a key explicitly at all: [llm_config()] already
-#' looks up the standard variable for each provider (`<PROVIDER>_API_KEY`, then
-#' `<PROVIDER>_KEY`). Use `llm_api_key_env()` only when your variable has a
-#' non-standard name.
+#' To use the standard variable for a provider, leave the key out of
+#' [llm_config()]. It looks up `<PROVIDER>_API_KEY`, then `<PROVIDER>_KEY`.
+#' Use `llm_api_key_env()` only when your variable has a non-standard name.
 #'
-#' @param var Name of the environment variable (e.g., "OPENAI_API_KEY"). A
-#'   character vector is also accepted; the variables are tried in order and the
-#'   first one that is set wins, which is convenient when a key may live under
-#'   more than one name (e.g., `c("GROQ_API_KEY", "GROQ_KEY")`).
-#' @param required If TRUE, a missing variable raises an authentication error at
-#'   call time. If FALSE, a missing variable resolves to an empty key, which is
-#'   appropriate for providers that do not require authentication (e.g., a local
-#'   Ollama server).
-#' @param default Optional default used if the environment variable is not set.
-#' @return A secret handle to pass as `api_key = llm_api_key_env("VARNAME")` in
-#'   [llm_config()].
+#' @param var Name of the environment variable (e.g., "OPENAI_API_KEY"). If the
+#'   key may be stored under more than one name, supply a character vector such
+#'   as `c("GROQ_API_KEY", "GROQ_KEY")`. LLMR uses the first nonempty value.
+#' @param required The default `TRUE` raises an authentication error at call
+#'   time if all variables and the default lack a value. Use `FALSE` to allow
+#'   an empty key for a server that accepts one.
+#' @param default Optional value to use when all listed variables are unset
+#'   or empty. Use an environment variable to keep the key out of saved objects.
+#' @return An `llmr_secret` for `api_key` in [llm_config()]. Its `ref` field
+#'   holds the variable names in lookup order.
 #' @seealso [llm_config()]
 #' @examples
 #' cfg <- llm_config(
-#'   "openai", "gpt-4o-mini",
+#'   "openai", "gpt-6-luna",
 #'   api_key = llm_api_key_env("MY_OPENAI_KEY")
 #' )
 #' @export
@@ -39,32 +39,16 @@ llm_api_key_env <- function(var, required = TRUE, default = NULL) {
   )
 }
 
-# Internal: default environment variables a provider's key may live in.
-# Formulaic: <PROVIDER>_API_KEY then <PROVIDER>_KEY, upper-cased. Both forms
-# are tried in order by .resolve_api_key(). (Gemini-on-Vertex is handled
-# upstream in llm_config(), which selects VERTEX_ACCESS_TOKEN before this.)
-#' @keywords internal
-#' @noRd
-.default_api_key_env <- function(provider) {
-  stem <- toupper(provider)
-  keys <- c(paste0(stem, "_API_KEY"), paste0(stem, "_KEY"))
-  # Meta's documentation names the key MODEL_API_KEY
-  if (identical(stem, "META")) keys <- c(keys, "MODEL_API_KEY")
-  # Google's own tools also accept GOOGLE_API_KEY for Gemini
-  if (identical(stem, "GEMINI")) keys <- c(keys, "GOOGLE_API_KEY")
-  keys
+.default_api_key_env <- function(provider, vertex = FALSE) {
+  spec <- .llmr_provider(tolower(provider))
+  if (isTRUE(vertex) && !is.null(spec$vertex_keys)) spec$vertex_keys else spec$keys
 }
 
 # Appended to every "Missing API key" error.
 .llmr_key_setup_hint <- "To set up a key, see https://asanaei.github.io/LLMR/articles/setup.html."
 
-# Internal: resolve a secret handle or an env-spec string into a concrete key string
-#' @keywords internal
-#' @noRd
 .resolve_api_key <- function(secret, provider = NULL, model = NULL) {
-  # Back-compat: configs saved by older LLMR versions stored a plain string here,
-  # either the name of an environment variable (optionally with an "env:" prefix)
-  # or the key itself.
+  # Saved configurations can contain a literal or a variable name.
   if (is.character(secret) && length(secret) == 1L) {
     var <- sub("^env:", "", secret)
     looks_like_env <- grepl("^env:", secret) || grepl("^[A-Z][A-Z0-9_]*$", var)
@@ -80,8 +64,6 @@ llm_api_key_env <- function(var, required = TRUE, default = NULL) {
         category = "auth"
       )
     }
-    # Not env-shaped: this is a literal key from a legacy config. Use it, but
-    # never echo it in any message.
     if (is.na(secret) || !nzchar(secret)) {
       .llmr_error(
         message = sprintf(
@@ -116,9 +98,7 @@ llm_api_key_env <- function(var, required = TRUE, default = NULL) {
       if (nzchar(val)) return(val)
     }
     if (!is.null(secret$default) && nzchar(secret$default)) return(secret$default)
-    # required = FALSE: a missing variable is acceptable (e.g. a provider that
-    # does not need a key, or optional auth). Return an empty string instead of
-    # raising an authentication error.
+    # An optional reference may resolve to an empty string.
     if (isFALSE(secret$required)) return("")
     .llmr_error(
       message = sprintf(
@@ -149,9 +129,6 @@ llm_api_key_env <- function(var, required = TRUE, default = NULL) {
   .llmr_error("No API key configured.", category = "auth")
 }
 
-# Internal: produce a friendly masked representation for prints
-#' @keywords internal
-#' @noRd
 .mask_api_key <- function(secret) {
   if (inherits(secret, "llmr_secret_literal")) return("<llmr_secret: literal>")
   if (inherits(secret, "llmr_secret_env")) return(paste0("<llmr_secret: env:", paste(secret$ref, collapse="|"), ">"))
@@ -162,13 +139,8 @@ llm_api_key_env <- function(var, required = TRUE, default = NULL) {
   "<llmr_secret>"
 }
 
-# Internal: mask only the api_key field for troubleshooting prints
-#' @keywords internal
-#' @noRd
 .mask_config_for_print <- function(config) {
   cfg <- config
   cfg$api_key <- .mask_api_key(cfg$api_key)
   cfg
 }
-
-

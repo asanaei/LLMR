@@ -1,179 +1,114 @@
 ---
-title: "Interactive calls: tools, streaming, and logprobs"
+title: "Approve tools and inspect model replies"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Interactive calls: tools, streaming, and logprobs}
+  %\VignetteIndexEntry{Approve tools and inspect model replies}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
-)
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
 ```
 
-Three capabilities make a model call more than a question and an answer:
-**tools** let the model consult your R session while it reasons; **streaming**
-shows the reply as it is generated; **logprobs** report how confident the
-model was in each token it chose. This vignette covers all three. (For
-data-frame pipelines see `vignette("tidy-and-structured")`; for enforced JSON
-shapes, `vignette("about-schema")`; for logging, replication, caching, and
-batch jobs, `vignette("reproducibility-and-cost")`.)
+## Approve a calculation
 
-Provider support varies. Tool calling works on the
-OpenAI-compatible providers and Anthropic; streaming works across the major
-providers; logprobs are the patchiest -- OpenAI and DeepSeek expose them,
-Anthropic does not, and several hosts reject the flag model by model. The
-chunks below use models that were tested when this vignette was written.
+A tool is an R function a model can ask LLMR to run. The provider
+receives the tool description and, after execution, the result.
+Choose a function that returns only information you can share.
 
-```{r setup}
+```{r tool}
 library(LLMR)
-```
-
-## Tools: the model consults your R session
-
-A tool is an R function the model may call. The division of labor matters:
-the model *proposes* a call with arguments; LLMR executes the registered
-function and feeds the result back; the model continues with real data it
-had no way of knowing. The classic use in research code is grounding: a
-classifier or assistant that must quote your data rather than guess.
-
-`llm_tool()` wraps a function with the JSON-Schema description the model
-sees. Keep tools small, deterministic, and free of side effects -- the model
-decides when and how often to call them.
-
-```{r tool-def}
-survey <- data.frame(
-  group   = rep(c("treatment", "control"), each = 4),
-  support = c(6, 7, 5, 7, 4, 3, 5, 4)
-)
-
-group_stats <- llm_tool(
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
+support <- list(treatment = c(6, 7, 5, 7), control = c(4, 3, 5, 4))
+group_mean <- llm_tool(
   function(group) {
-    rows <- survey[survey$group == group, ]
-    if (!nrow(rows)) return(paste0("No group called ", group))
-    sprintf("n = %d, mean support = %.2f", nrow(rows), mean(rows$support))
+    stopifnot(length(group) == 1, group %in% names(support))
+    mean(support[[group]])
   },
-  name        = "group_stats",
-  description = "Sample size and mean support (1-7 scale) for one experimental group.",
-  parameters  = list(group = list(type = "string",
-                                  description = "Group name: treatment or control"))
+  name = "group_mean",
+  description = "Mean support in the treatment or control group.",
+  parameters = list(group = list(type = "string", enum = as.list(names(support))))
 )
+group_mean$fn("treatment")
+group_mean$fn("control")
 ```
 
-`call_llm_tools()` runs the whole loop: it sends the tool definitions,
-executes whatever the model calls, returns the results to the model, and
-repeats until the model answers in plain text.
+`on_tool_call` receives `NULL` before each model request. Before a
+tool runs, it receives the proposed call. Return `NULL` to approve it.
+This hook asks at the R console and denies a call unless you type `y`.
 
-```{r tool-loop}
-cfg <- llm_config("groq", "openai/gpt-oss-20b", temperature = 0)
-
-r <- call_llm_tools(
-  cfg,
-  "Which group reports higher support, and by how much? Use the tool.",
-  tools = group_stats
-)
-r
+```{r approve}
+approve <- function(call, loop) {
+  if (is.null(call)) return(NULL)
+  print(call$name)
+  print(call$arguments)
+  if (readline("Run this call? [y/N] ") != "y")
+    return(list(action = "deny", message = "Permission denied."))
+  NULL
+}
 ```
 
-The answer quotes numbers the model could only have obtained by calling the
-function. Every execution is on the record:
-
-```{r tool-history}
+```{r loop, eval = live}
+r <- call_llm_tools(cfg, "Use group_mean to compare treatment and control.",
+                    group_mean, on_tool_call = approve, max_tool_calls = 4)
 r$tool_history
+r$tool_loop$status
+r$tool_loop[c("model_calls", "sent", "rec", "n_unknown_usage")]
 ```
 
-Two accounting details deserve attention. First, a tool loop is *several*
-model calls, so `tokens(r)` -- which describes the final call only -- would
-undercount it. The aggregate is attached to the response:
+Check the history to see which groups the model asked about. The
+means are 6.25 and 4. A denial counts toward `max_tool_calls`.
+Exceeding it raises `llmr_tool_limit`. At `max_rounds` the loop can
+return a request for tools instead of a final answer. `tokens(r)`
+covers only the last model call.
 
-```{r tool-loop-spend}
-r$tool_loop
-```
+To decide later, return `list(action = "pause")`. Pass the whole
+`r$tool_loop$state` back as `state` with the same configuration and
+tools. See `?call_llm_tools`. Keep the saved state private. Replaying
+model replies from a log can run tools again.
 
-Second, a loop can run away: a confused model may call tools again and
-again. `max_tool_calls` caps total executions; exceeding it raises a typed
-condition (`llmr_tool_limit`) instead of spending further. Together with
-`max_rounds` this bounds the worst case. Note that `finish_reason(x)` equal
-to `"tool"` marks an *intermediate* state -- a response asking for tools, not
-a final answer; `call_llm_tools()` handles those for you, and you only meet
-them if you drive the loop yourself with `tool_calls()`.
+LLMR supports tools on compatible chat services, including OpenAI,
+and on OpenAI Responses, Claude and Gemini. Choose a model that
+accepts function calls.
 
-A privacy note: `tool_history` (and the call log, if enabled) records tool
-arguments and results verbatim. If tools touch sensitive data, treat those
-records with the same care as the data.
+## Read text as it arrives
 
-## Streaming: watch the reply arrive
+`call_llm_stream()` prints each piece of text by default. Supply
+`callback` to collect the pieces. A stream is a separate call from
+a tool loop.
 
-`call_llm_stream()` is `call_llm()` over a different transport: the same
-request shaping (messages, parameters, hooks), but the reply arrives in
-chunks. For long generations this keeps sessions responsive and avoids HTTP
-timeouts. By default each chunk is printed as it arrives:
-
-```{r stream-basic}
-r <- call_llm_stream(cfg, "In two sentences: why do surveys weight responses?")
-tokens(r)
-```
-
-A custom `callback` receives each chunk; keep it fast, since it runs inside
-the receive loop. Collecting chunks is one line:
-
-```{r stream-callback}
-seen <- character(0)
-r <- call_llm_stream(cfg, "Count from one to five, words only.",
+```{r stream, eval = live}
+seen <- character()
+r <- call_llm_stream(cfg, "Explain survey weights in one sentence.",
                      callback = function(chunk) seen <<- c(seen, chunk))
-length(seen)        # the reply arrived in this many pieces
-as.character(r)     # and assembled into the usual llmr_response
+length(seen)
+as.character(r)
 ```
 
-## Logprobs: the model's confidence as data
+The default timeout is 600 seconds of silence, including the wait for
+the first event. A stream error can carry `partial_text`. LLMR skips
+`response_modifier` for streams.
 
-When a provider exposes log-probabilities, each generated token comes with
-the probability the model assigned to it, and optionally the `top_logprobs`
-most likely alternatives at that position. For measurement work this turns a
-classification into a graded judgment: the probability of the answer token
-is a soft label you can threshold, calibrate, or carry into a downstream
-model.
+## Inspect token probabilities
 
-Request them at config time; extract them tidily with `llm_logprobs()`. The
-demo uses `deepseek-chat`, which supports them.
+A token probability describes the next piece of text given what came
+before it. A label can span several tokens. A high probability on the
+first one gives no guarantee that the label is correct.
 
-```{r logprobs}
-cfg_lp <- llm_config("deepseek", "deepseek-chat", temperature = 0,
-                     logprobs = TRUE, top_logprobs = 5, max_tokens = 4)
+```{r probabilities}
+direct <- llm_config("deepseek", "deepseek-flash", thinking = FALSE,
+                     logprobs = TRUE, top_logprobs = 5)
+```
 
-r <- call_llm(cfg_lp, c(
-  system = "Classify the sentiment of the review. Reply with exactly one word: positive or negative.",
-  user   = "The plot was predictable, but I cried at the end."))
-
+```{r inspect, eval = live}
+r <- call_llm(direct, "Is this about bus fares? Answer yes or no. Tickets cost too much.")
 lp <- llm_logprobs(r)
-data.frame(token = lp$token, p = exp(lp$logprob))
+stopifnot(nrow(lp) > 0)
+data.frame(token = lp$token, probability = exp(lp$logprob))
+lp$top_logprobs[[1]]
 ```
 
-The alternatives at the first position show what probability mass, if any,
-went to the competing label:
-
-```{r logprobs-alts}
-alts <- lp$top_logprobs[[1]]
-transform(alts, p = exp(logprob))[, c("token", "p")]
-```
-
-Two limitations. Logprobs are *token-level*, not semantic:
-the figure is the probability of that token in that position, which tracks
-"confidence in the label" only when the prompt constrains the answer to a
-single label token -- hence the one-word instruction above. For multi-token
-labels, multiply the per-token probabilities (or redesign the labels). And a
-high probability means the model was sure, not that it was right; on
-well-posed items the interesting observations are precisely the low-`p`
-cases, which are natural candidates for human review.
-
-## Related features
-
-These three features compose with everything else: a tool loop streams its
-final answer no differently, a logprobs request travels through
-`call_llm_par()` like any config, and all of it lands in the call log when
-`llm_log_enable()` is on. For that log, replication helpers, cost
-accounting, prompt caching, and the half-price batch APIs, continue with
-`vignette("reproducibility-and-cost")`.
+`llm_logprobs()` returns zero rows if it finds no token probabilities.
+The alternatives can omit a competing label even when it has a
+positive probability.

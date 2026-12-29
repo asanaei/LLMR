@@ -20,17 +20,17 @@ llm_fn_tags(
 )
 }
 \arguments{
-\item{x}{A character vector \emph{or} a data.frame/tibble.}
+\item{x}{A character vector, data frame, or tibble.}
 
-\item{prompt}{A glue template string. With a data-frame you may reference
-columns (\code{{col}}); with a vector the placeholder is \code{{x}}.}
+\item{prompt}{A glue template string. For a data frame, use column names
+(\code{{col}}); for a vector, use \code{{x}}.}
 
 \item{.config}{An \link{llm_config} object.}
 
 \item{.system_prompt}{Optional system message (character scalar).}
 
-\item{...}{Passed unchanged to \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} (e.g. \code{tries},
-\code{progress}, \code{verbose}).}
+\item{...}{Arguments for \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} with chat models or
+\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} with embedding models.}
 
 \item{.tags}{Character vector of tag names to request and parse.}
 
@@ -39,45 +39,42 @@ vector such as \code{c(person_age = "age")}, or \code{FALSE} to skip field extra
 
 \item{.return}{One of \code{c("columns","text","object")}. \code{"columns"} returns a
 tibble with the parsed tag columns and diagnostics; \code{"text"} returns the
-raw response text. Unlike \code{\link[=llm_fn]{llm_fn()}}, \code{"object"} here returns the parsed tag
-data (a list, one element per row), not \code{llmr_response} objects; this form
-is also supported together with \code{.rows_per_prompt > 1}.}
+raw response text or \code{NA} if any requested tag is missing. \code{"object"}
+returns a list of parsed tags per row, even when \code{.rows_per_prompt}
+groups several rows in one request. See \code{\link[=llm_fn]{llm_fn()}} for how LLMR
+matches those replies to rows.}
 
-\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of input elements packed
-into a single generative request. The default, \code{1}, sends one request per
-element (the historical behavior). When greater than \code{1}, elements are
-grouped and transmitted in one call wrapped in numbered
-\verb{<row_1>...</row_1>} tags (see \emph{Row batching} below); \code{Inf} sends all
-elements in a single call. Ignored for embedding configurations, which use
-\code{\link[=get_batched_embeddings]{get_batched_embeddings()}} instead.}
+\item{.rows_per_prompt}{Integer scalar, or \code{Inf}. Number of input elements
+per generative request. The default, \code{1}, sends one request per element.
+Use \code{Inf} for one initial group. Embeddings require the default value.
+Use \code{\link[=get_batched_embeddings]{get_batched_embeddings()}} for embedding batches.}
 
-\item{.rowpack_payload}{One of \code{c("user","system")}. Channel to which the
-\verb{<row_i>} data block is appended when batching. The imperative instruction
-is always placed in the system message; this argument controls only where
-the data goes. The default, \code{"user"}, keeps a static system prompt
-cacheable.}
+\item{.rowpack_payload}{Put the numbered rows in the user message
+(the default) or the system message.}
 
-\item{.rowpack_recovery}{How to handle rows that a batched call leaves
-unresolved (dropped, malformed, or truncated). One of:
+\item{.rowpack_recovery}{How to handle unresolved rows (dropped, malformed,
+or truncated) from a batched call. One of:
 \describe{
-\item{\code{"halve_recursive"}}{(default) re-issue the unresolved rows at half
-the batch size, recursing down to single rows.}
-\item{\code{"halve_once"}}{re-issue at half the batch size exactly once, then
-give up on any still-unresolved rows.}
-\item{\code{"singletons"}}{re-issue each unresolved row on its own.}
-\item{\code{"retry_same"}}{re-issue the failed batch once at the same size.}
+\item{\code{"halve_recursive"}}{The default resends unresolved rows in
+smaller groups as needed, down to single rows.}
+\item{\code{"halve_once"}}{Resend in smaller groups once.}
+\item{\code{"singletons"}}{resend each unresolved row separately.}
+\item{\code{"retry_same"}}{Retry the unresolved rows together once.}
 \item{\code{"none"}}{do not recover; unresolved rows are returned as \code{NA}.}
 }
-Recovery is bounded by an internal call budget so it always terminates.}
+With either halving method, LLMR normally halves the group size and
+rounds up. It can go straight to single rows, for example if the
+request exceeds the model's context limit. Recovery has a call limit.}
 }
 \value{
-Depends on \code{.return}: \code{"columns"} (default) a tibble with the parsed
-tag columns and diagnostics; \code{"text"} a character vector of the raw
-responses; \code{"object"} a list (one element per row) of parsed tag data.
+A tibble with parsed tag columns and diagnostics when \code{.return} is
+\code{"columns"} (the default), a character vector of raw responses when it is
+\code{"text"}, or a list of parsed tag data with one element per row when it is
+\code{"object"}.
 }
 \description{
-Tags-first variant of \code{\link[=llm_fn]{llm_fn()}}. Injects tag instructions, calls the model
-via \code{\link[=call_llm_broadcast]{call_llm_broadcast()}}, then parses XML-like tags from each response.
+This variant of \code{\link[=llm_fn]{llm_fn()}} adds tag instructions, calls the model with
+\code{\link[=call_llm_broadcast]{call_llm_broadcast()}}, and parses XML-like tags from each response.
 }
 \seealso{
 \code{\link[=llm_fn]{llm_fn()}}, \code{\link[=llm_mutate_tags]{llm_mutate_tags()}}, \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}},

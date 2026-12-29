@@ -16,45 +16,65 @@ call_llm_stream(
 
 \item{messages}{Messages as in \code{\link[=call_llm]{call_llm()}}.}
 
-\item{callback}{Function called with each text chunk (a character scalar)
+\item{callback}{Function called with each text chunk (a character string)
 as it arrives. The default prints chunks to the console with \code{cat()}.
-Reasoning deltas (when a provider streams them separately) are not passed
-to \code{callback}; they are collected into the result's \code{thinking} field.}
+The function collects separately streamed reasoning in the result's
+\code{thinking} field without passing it to \code{callback}.}
 
 \item{verbose}{Print the assembled response object at the end.}
 }
 \value{
-An \link{llmr_response} assembled from the stream (invisibly). Token
-usage is filled when the provider reports it in the stream; otherwise it
-is \code{NA}.
+An \link{llmr_response} assembled from the stream, returned invisibly. Its
+\code{usage} list uses \code{NA} for unknown token counts.
 }
 \description{
-Like \code{\link[=call_llm]{call_llm()}}, but the reply arrives incrementally: \code{callback} is
-invoked with each text chunk as it is generated, and the complete
-\link{llmr_response} is returned at the end. Streaming keeps long generations
-responsive and avoids HTTP timeouts on slow, lengthy completions.
+Calls the model like \code{\link[=call_llm]{call_llm()}}, passing each text chunk to \code{callback} as
+it arrives. Returns the complete \link{llmr_response} at the end.
 }
 \details{
-Supported providers: all OpenAI-compatible chat APIs (openai, groq,
-together, deepseek, xai, alibaba, zhipu, moonshot, xiaomi, openrouter, meta,
-ollama), Anthropic, and Gemini. The request body is built by the same
-internals as \code{\link[=call_llm]{call_llm()}}, so parameters and structured output behave
-identically; the \code{request_modifier} and \code{req_builder} hooks and the request
-timeout apply as well. Only the transport differs. The \code{response_modifier}
-hook is the one exception: it rewrites a full parsed response, which has no
-per-chunk meaning for a stream, so it is not applied here.
+The \code{timeout} in \code{\link[=llm_config]{llm_config()}} limits the wait between events, including the
+wait for the first event. It defaults to 600 seconds; set \code{timeout = Inf}
+to remove the limit. The stream can run for as long as events keep arriving.
+A timeout raises an \code{llmr_api_timeout_error} with the text received so far
+in \code{partial_text}.
 
-A stream counts as complete only when the provider signals completion. An
-error event sent inside the stream, or a connection that ends before the
-provider's completion signal, raises a typed \verb{llmr_api_*_error} that also
-has class \code{llmr_stream_error}; the text received before the failure is in
-the condition's \code{partial_text} field. The call is not retried, because
-\code{callback} may already have emitted part of the text. An HTTP error status
-returned before any text arrives raises the same typed \verb{llmr_api_*_error}
-as \code{\link[=call_llm]{call_llm()}}, without the \code{llmr_stream_error} class. Events that
-cannot be parsed are skipped with a warning that gives their number. An error
-raised by \code{callback} itself propagates unchanged.
+The function streams chat replies from compatible providers, including
+managed local models. It applies \code{request_modifier} and \code{req_builder}, skips
+\code{response_modifier}, and sends visible text to \code{callback}. Use \code{\link[=call_llm]{call_llm()}}
+to read structured replies that use a schema tool.
+
+The provider must signal completion for the stream to count as complete. An
+error event in the stream or a connection that ends before this signal raises
+a typed \verb{llmr_api_*_error} with class \code{llmr_stream_error}. The condition's
+\code{partial_text} field contains the text received before the failure. The call
+is not retried. An HTTP error status returned before any text arrives raises
+the same typed \verb{llmr_api_*_error} as \code{\link[=call_llm]{call_llm()}}, without the
+\code{llmr_stream_error} class. Events that cannot be parsed are skipped with a
+warning that says how many. Errors from \code{callback} pass through unchanged.
 }
+\section{Workers and memory}{
+
+\code{\link[=call_llm_par]{call_llm_par()}} gives each worker one row at a time. Each worker is
+an R process. Calls to a hosted model spend most of their time waiting
+for the network, so you can safely run more workers than CPU cores if
+you have enough memory. On Linux, a multisession worker used about
+135 MiB of resident memory after a small request. Larger inputs and
+extra packages can raise that figure.
+
+LLMR defaults to one fewer worker than the number of available cores,
+with a minimum of eight. The minimum falls to one when a job scheduler,
+\verb{R CMD check}, or a setting such as \code{mc.cores} limits the core count.
+\code{\link[=call_llm_par]{call_llm_par()}} starts at most one worker per row by default. It runs
+each managed local model separately and uses one worker per server slot,
+up to the number of rows for that model.
+
+With the future package's default sequential strategy, LLMR starts
+temporary multisession workers. LLMR keeps a worker pool you set up with
+\code{\link[=setup_llm_parallel]{setup_llm_parallel()}} or \code{\link[future:plan]{future::plan()}}. Use
+\code{setup_llm_parallel(strategy = "sequential")} to run in the current
+R process.
+}
+
 \examples{
 \dontrun{
 cfg <- llm_config("groq", "openai/gpt-oss-20b")

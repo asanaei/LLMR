@@ -2,19 +2,21 @@
 % Please edit documentation in R/json_mode.R
 \name{disable_structured_output}
 \alias{disable_structured_output}
-\title{Disable Structured Output (clean provider toggles)}
+\title{Remove structured output settings}
 \usage{
 disable_structured_output(config)
 }
 \arguments{
-\item{config}{llm_config}
+\item{config}{An \code{\link[=llm_config]{llm_config()}} object.}
 }
 \value{
-The \code{llm_config} with the structured-output request fields removed.
+A copy of \code{config} with those settings removed.
 }
 \description{
-Removes response_format/response_schema/response_mime_type and schema tool if present.
-Keeps user tools intact.
+The function clears \code{response_format}, \code{json_schema} and the Gemini
+response schema and media type settings. It removes the schema tool that
+\code{\link[=enable_structured_output]{enable_structured_output()}} added and any forced choice of that tool.
+It keeps the other tools.
 }
 \seealso{
 \code{\link[=enable_structured_output]{enable_structured_output()}}

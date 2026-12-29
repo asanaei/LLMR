@@ -6,29 +6,22 @@
 \alias{LLMR-package}
 \title{LLMR: unified LLM workflows for R}
 \description{
-One configuration object (\code{\link[=llm_config]{llm_config()}}) and one calling interface
-(\code{\link[=call_llm]{call_llm()}} and its tidy, parallel, and batch variants) across
-language-model providers, for research workflows in R.
+Choose a model with \code{\link[=llm_config]{llm_config()}} and ask a question with \code{\link[=call_llm]{call_llm()}}.
+See \code{vignette("setup")} to set up a provider or install a local model.
 }
-\section{Common workflows}{
+\section{Work with text}{
 
-\itemize{
-\item One prompt: \code{\link[=call_llm]{call_llm()}} or \code{\link[=call_llm_robust]{call_llm_robust()}}
-\item Vectors or data frames: \code{\link[=llm_fn]{llm_fn()}}
-\item dplyr pipelines: \code{\link[=llm_mutate]{llm_mutate()}}, including shorthand
-\code{llm_mutate(new_col = "{existing_col}", .config = cfg)}
-\item Strict structured fields: \code{\link[=llm_mutate_structured]{llm_mutate_structured()}} or \code{\link[=llm_mutate]{llm_mutate()}}
-with \code{.structured = TRUE}
-\item Soft structured fields: \code{\link[=llm_mutate_tags]{llm_mutate_tags()}} or \code{\link[=llm_mutate]{llm_mutate()}} with \code{.tags}
-\item Factorial experiments: \code{\link[=build_factorial_experiments]{build_factorial_experiments()}} and \code{\link[=call_llm_par]{call_llm_par()}}
-}
+Use \code{\link[=llm_fn]{llm_fn()}} for a vector and \code{\link[=llm_mutate]{llm_mutate()}} for a data frame.
+Supply \code{.labels} to match answers to a fixed set of choices.
+Use \code{.structured = TRUE} for JSON or \code{.tags} for named text fields.
+\code{\link[=llm_agreement]{llm_agreement()}} compares codes with a reference column.
 }
 
-\section{Reliability and parallel execution}{
+\section{Repeat a study}{
 
-\code{\link[=call_llm_robust]{call_llm_robust()}} retries transient failures. \code{\link[=setup_llm_parallel]{setup_llm_parallel()}}
-controls worker count for parallel helpers; \code{\link[=llm_fn]{llm_fn()}} and \code{\link[=llm_mutate]{llm_mutate()}}
-use \code{\link[=call_llm_broadcast]{call_llm_broadcast()}} internally.
+\code{\link[=llm_log_enable]{llm_log_enable()}} records calls for reuse. \code{\link[=llm_replicate]{llm_replicate()}} repeats
+each row. \code{\link[=build_factorial_experiments]{build_factorial_experiments()}} and \code{\link[=call_llm_par]{call_llm_par()}} run
+combinations of models and messages. \code{\link[=report]{report()}} drafts methods text.
 }
 
 \seealso{
@@ -42,6 +35,11 @@ Useful links:
 }
 \author{
 \strong{Maintainer}: Ali Sanaei \email{sanaei@uchicago.edu}
+
+Authors:
+\itemize{
+  \item Ali Sanaei \email{sanaei@uchicago.edu}
+}
 
 }
 \keyword{internal}

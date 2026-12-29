@@ -1,19 +1,5 @@
-# transcript_messages.R ------------------------------------------------------
-# Generic, provider-safe helpers for turning a multi-speaker transcript into a
-# message array from one speaker's perspective ("role flip"), plus the
-# alternation normalizer they depend on. These are pure functions over the
-# message shape `call_llm()` already accepts (a list of
-# `list(role=, content=)`); they know nothing about agents, moderators, or any
-# package above LLMR.
+# Turn a multi-speaker transcript into alternating chat messages.
 
-#' Sanitize transcript text so it cannot forge a role header
-#'
-#' Strips chat-template control tokens and leading role labels from a piece of
-#' another speaker's text before it is embedded in a `user` turn, so a
-#' participant cannot inject a fake `System:`/`Assistant:` instruction or a
-#' `<|im_start|>` boundary.
-#' @keywords internal
-#' @noRd
 .llm_sanitize_turn <- function(text) {
   x <- as.character(text)
   x <- gsub("(?i)<\\|?im_(start|end|sep)\\|?>", " ", x, perl = TRUE)
@@ -22,28 +8,26 @@
   x
 }
 
-#' Make a message array provider-safe (alternating, user-leading)
+#' Make message roles alternate
 #'
-#' Some providers (Anthropic, Gemini) reject a message array whose first
-#' non-system turn is not `user`, or that contains two consecutive turns of the
-#' same role. `ensure_alternating_messages()` repairs an assembled array so it
-#' satisfies both constraints: it merges all leading `system` messages into one
-#' system block, merges any run of adjacent same-role messages into one (joining
-#' their content), and guarantees the first non-system message has role
-#' `"user"`.
+#' Some providers (Anthropic, Gemini) reject message arrays that start with a
+#' non-system role other than `user` or have consecutive messages with the same
+#' role. `ensure_alternating_messages()` merges leading `system` messages into
+#' one system block and joins the content of adjacent messages with the same
+#' role. It also makes sure the first non-system message has role `"user"`.
 #'
-#' This is the normalizer that makes hand-built multi-turn arrays (for example
-#' from [transcript_as_messages()]) safe to send to any supported provider. It
-#' is a pure transformation: no network or file I/O.
+#' Use it to prepare hand-built multi-turn arrays, such as those from
+#' [transcript_as_messages()], for any supported provider. It does not use the
+#' network or read or write files.
 #'
-#' Merging assumes scalar character content: if two adjacent same-role messages
-#' carry non-scalar content (for example multimodal/list content), they cannot
-#' be concatenated and the function errors rather than corrupt them. Supply an
-#' array that is already alternating in that case.
+#' To merge messages, their content must be scalar character values. If two
+#' adjacent messages with the same role contain non-scalar content (for example
+#' multimodal/list content), the function errors. Supply an array that is
+#' already alternating in that case.
 #'
 #' @param messages A list of message objects, each `list(role=, content=)`. Any
-#'   number of leading `system` messages is allowed; they are merged into one
-#'   system block (most providers take system as a single top-level field).
+#'   number of leading `system` messages is allowed. They are merged into one
+#'   system block; most providers take system as a single top-level field.
 #' @return A list of message objects that strictly alternates roles after the
 #'   merged leading `system` block, beginning with `user`.
 #' @seealso [transcript_as_messages()], [call_llm()]
@@ -60,9 +44,7 @@
 ensure_alternating_messages <- function(messages) {
   if (!is.list(messages) || length(messages) == 0L) return(messages)
 
-  # Content-merge helper: only scalar character content can be merged. Adjacent
-  # same-role messages with list/multimodal content cannot be concatenated with
-  # paste() without corruption, so error clearly rather than silently mangle.
+  # Concatenating lists of multimodal parts as text would corrupt them.
   merge_two <- function(a, b) {
     if (!is.character(a) || length(a) != 1L || !is.character(b) || length(b) != 1L) {
       stop("ensure_alternating_messages(): cannot merge adjacent same-role ",
@@ -73,9 +55,7 @@ ensure_alternating_messages <- function(messages) {
     paste(a, b, sep = "\n")
   }
 
-  # Peel ALL leading system messages and merge them into one system block (the
-  # roxygen promise). Multiple leading systems otherwise survive into the body
-  # and break Anthropic/Gemini, which take system as a single top-level field.
+  # Anthropic and Gemini take one system block.
   sys <- NULL
   i <- 1L
   while (i <= length(messages) && identical(messages[[i]]$role, "system")) i <- i + 1L
@@ -101,9 +81,7 @@ ensure_alternating_messages <- function(messages) {
 
   out <- merge_runs(body)
 
-  # Guarantee a user-leading body. A leading assistant turn (the speaker has
-  # only its own prior turns and nothing from others yet) is not provider-safe;
-  # prepend a minimal user turn and re-merge.
+  # A conversation containing only this speaker may begin with an assistant turn.
   if (!identical(out[[1]]$role, "user")) {
     out <- merge_runs(c(list(list(role = "user", content = "(continue)")), out))
   }
@@ -111,45 +89,39 @@ ensure_alternating_messages <- function(messages) {
   if (!is.null(sys)) c(list(sys), out) else out
 }
 
-#' Build a role-flipped message array from a multi-speaker transcript
+#' Convert a transcript to messages from one speaker's perspective
 #'
-#' Renders a shared, speaker-attributed transcript into a message array from
-#' one speaker's point of view, the way a stateful chat is post-trained to read
-#' it: the current speaker's own past turns become `assistant` messages (their
-#' own voice), and every other speaker's turns become `user` messages labeled
-#' with the speaker's name. An optional `system` block (persona, instructions)
-#' leads the array, and an optional `instruction` (the current question or "your
-#' turn" cue) closes it as a trailing `user` message. The result is passed
-#' through [ensure_alternating_messages()] so it is provider-safe.
+#' The selected speaker's past turns become `assistant` messages. Other
+#' speakers' turns become `user` messages labeled with their names.
 #'
-#' Putting the speaker's own turns in the `assistant` role gives the model a
-#' structural handle on "what I already said", which reduces self-repetition in
-#' multi-agent conversations relative to flattening the whole transcript into one
-#' `user` block. Other speakers' text stays in `user` turns (never `assistant`),
-#' which preserves the trust boundary and is sanitized against forged role
-#' headers.
+#' You can add a `system` message at the start and an `instruction` at the
+#' end. [ensure_alternating_messages()] joins adjacent turns with the same
+#' role and adds a leading user message when the first turn is an assistant
+#' turn.
 #'
-#' @param transcript A data.frame/tibble with character columns `speaker` and
-#'   `text`, in chronological order.
-#' @param speaker The current speaker's id (matched against `transcript$speaker`).
-#'   Rows with this speaker become `assistant` turns; all others become labeled
-#'   `user` turns.
-#' @param system Optional system text (persona, standing instructions) placed as
-#'   the leading `system` message. `NULL` to omit.
-#' @param instruction Optional trailing instruction (current question, "your
-#'   turn" cue) placed as the final `user` message. `NULL` to omit.
-#' @param label A function `(speaker_id) -> prefix` producing the in-content
-#'   label for other speakers' turns; the default renders `"<id>: "`. The
-#'   speaker's own turns are never labeled.
-#' @param sanitize If `TRUE` (default), strip forged role headers and chat
-#'   control tokens from other speakers' text before embedding.
-#' @param ensure_final_user If `TRUE` (default) and no `instruction` is supplied
-#'   and the last turn is the speaker's own (an `assistant` turn), append a
-#'   minimal `user` cue so the array ends on a user turn (a sound next-turn
-#'   generation boundary). Set `FALSE` for verbatim archival conversion. Missing
-#'   `text` is coerced to `""`; a missing `speaker` is an error.
-#' @return A list of message objects (`list(role=, content=)`) suitable for
-#'   [call_llm()], guaranteed alternating and user-leading after any system.
+#' @param transcript A data frame or tibble with character columns `speaker`
+#'   and `text`, in chronological order. The function replaces missing text
+#'   with `""` and stops if a speaker is missing.
+#' @param speaker The current speaker's ID, matched against
+#'   `transcript$speaker`. Rows with this speaker become `assistant` turns;
+#'   all others become labeled `user` turns.
+#' @param system Optional system text, such as a persona and standing
+#'   instructions, placed as the leading `system` message. `NULL` to omit.
+#' @param instruction Optional trailing instruction, such as the current
+#'   question or a "your turn" cue, placed as the final `user` message.
+#'   `NULL` to omit.
+#' @param label A function `(speaker_id) -> prefix` that supplies the text
+#'   label for other speakers' turns. The default labels turns as `"<id>: "`.
+#'   The speaker's own turns are never labeled.
+#' @param sanitize If `TRUE` (default), replace the colon in role headers
+#'   and remove chat control tokens such as `<|im_start|>` from other
+#'   speakers' text.
+#' @param ensure_final_user The default `TRUE` appends a `user` message
+#'   containing `"(continue)"` when the last turn is the selected speaker's
+#'   and `instruction` is `NULL` or empty. Set `FALSE` to leave off this cue.
+#' @return A list of message objects (`list(role=, content=)`) for
+#'   [call_llm()]. After any system message, the conversation starts with
+#'   a user message and alternates user and assistant roles.
 #' @seealso [ensure_alternating_messages()], [call_llm()]
 #' @examples
 #' tx <- data.frame(
@@ -202,11 +174,7 @@ transcript_as_messages <- function(transcript, speaker,
   if (!is.null(instruction) && nzchar(instruction))
     msgs[[length(msgs) + 1L]] <- list(role = "user", content = as.character(instruction))
 
-  # For next-turn generation the array should end on a user turn. If no
-  # instruction was supplied and the last turn is the speaker's own (assistant),
-  # that is a poor generation boundary (the model is asked to continue after its
-  # own answer, not after a cue). Append a minimal user cue unless the caller
-  # opts out (e.g. archival conversion that wants the transcript verbatim).
+  # A final assistant turn needs a user cue to start another turn.
   if (isTRUE(ensure_final_user) && length(msgs) &&
       identical(msgs[[length(msgs)]]$role, "assistant")) {
     msgs[[length(msgs) + 1L]] <- list(role = "user", content = "(continue)")

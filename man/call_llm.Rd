@@ -3,7 +3,7 @@
 \name{call_llm}
 \alias{call_llm}
 \alias{call_llm.ollama}
-\title{Call an LLM (chat/completions or embeddings) with optional multimodal input}
+\title{Send messages to a model or request embeddings}
 \usage{
 call_llm(config, messages, verbose = FALSE)
 
@@ -12,135 +12,156 @@ call_llm(config, messages, verbose = FALSE)
 \arguments{
 \item{config}{An \code{\link{llm_config}} object.}
 
-\item{messages}{One of:
+\item{messages}{A character vector or a list of message objects.
 \itemize{
-\item Plain character vector - each element becomes a \code{"user"} message.
-\item Named character vector - names are roles (\code{"system"}, \code{"user"},
-\code{"assistant"}). \strong{Multimodal shortcut:} include one or more
-elements named \code{"file"} whose values are local paths; consecutive
-\code{{user | file}} entries are combined into one user turn and files
-are inlined (base64) for capable providers.
-\item List of message objects: \code{list(role=..., content=...)}. For
-multimodal content, set \code{content} to a list of parts like
+\item Each element of an unnamed character vector becomes a \code{"user"} message.
+\item A named character vector uses names for roles such as \code{"system"},
+\code{"user"} and \code{"assistant"}. Use \code{"file"} for a local file path.
+LLMR combines consecutive \code{"user"} and \code{"file"} entries into one
+user message when the group includes a file. The group needs at
+least one \code{"user"} entry.
+\item A message object has the form \code{list(role=..., content=...)}.
+To send text with a file, set \code{content} to a list of parts such as
 \code{list(list(type="text", text="..."), list(type="file", path="..."))}.
 }}
 
-\item{verbose}{Logical. If \code{TRUE}, prints the full parsed API response.}
+\item{verbose}{Set to \code{TRUE} to print the full parsed API response.}
 }
 \value{
 \itemize{
-\item Generative mode: an \code{llmr_response} object. Use \code{as.character(x)} to get just the text; \code{print(x)} shows text plus a status line; use helpers \code{finish_reason(x)} and \code{tokens(x)}.
-\item Embedding mode: provider-native list with an element \code{data}; convert with \code{\link[=parse_embeddings]{parse_embeddings()}}.
+\item Chat calls return an \link{llmr_response}. \code{print(x)} shows the text
+and a status line. \code{as.character(x)} gives the text. See
+\code{\link[=finish_reason]{finish_reason()}} and \code{\link[=tokens]{tokens()}}.
+\item Embedding calls return a list with a \code{data} element for the vectors. Use
+\code{\link[=parse_embeddings]{parse_embeddings()}} to get a matrix.
 }
 }
 \description{
-\code{call_llm()} dispatches to the correct provider implementation based on
-\code{config$provider}. It supports both generative chat/completions and
-embeddings, plus a simple multimodal shortcut for local files.
+\code{call_llm()} uses the provider and model in \code{config}. You can attach
+local files to chat requests when the provider supports them.
 }
 \section{Provider notes}{
 
 \itemize{
-\item \strong{OpenAI-compatible:} On a server 400 that identifies the bad
-parameter as \code{max_tokens}, LLMR will, unless \code{no_change=TRUE},
-retry once replacing \code{max_tokens} with \code{max_completion_tokens}
-(and inform via a \code{cli_alert_info}). The former experimental
-"uncapped retry on empty content" is \emph{disabled} by default to
-avoid unexpected costs.
-\item \strong{Anthropic:} \code{max_tokens} is required; if omitted LLMR uses
-\code{2048} and warns. Multimodal images are inlined as base64 and PDFs
-as document blocks. Extended thinking is supported: provide
-\code{thinking_budget} (which must stay below \code{max_tokens}) and the
-response will carry \code{content} blocks of type \code{"thinking"}, also
-exposed as the \code{thinking} field of the result. Beta features can be
-requested by passing \code{anthropic_beta = "..."}, sent as the
-\code{anthropic-beta} header.
-\item \strong{Gemini (REST):} \code{systemInstruction} is supported; user
-parts use \code{text}/\code{inlineData(mimeType,data)}; responses are set to
-\code{responseMimeType = "text/plain"}. For Vertex AI, use
-\verb{provider = "gemini", vertex = TRUE, project = ...}.
-\item \strong{Ollama (local):} OpenAI-compatible endpoints on \verb{http://localhost:11434/v1/*};
-no Authorization header is required. Override with \code{api_url} as needed.
-\item \strong{Alibaba / Moonshot regions:} Defaults target the
-\emph{international} endpoints (\code{dashscope-intl.aliyuncs.com} and
-\code{api.moonshot.ai}). China-region accounts must pass \code{api_url} for the
-mainland hosts (\code{dashscope.aliyuncs.com} and \code{api.moonshot.cn});
-using the wrong region returns HTTP 401.
-\item \strong{OpenRouter:} one key (\code{OPENROUTER_API_KEY}) reaches many
-hosted models; its optional attribution headers (\code{HTTP-Referer},
-\code{X-Title}) can be added through the \code{req_builder} hook of
-\code{\link[=llm_config]{llm_config()}}. No embeddings or batch API.
-\item \strong{Local models (llama.cpp):} \code{provider = "llamacpp"} runs a
-model installed with \code{\link[=llm_local_install]{llm_local_install()}} on this computer; the
-server starts on first use and needs no API key. Chat, streaming,
-structured output, tools, logprobs, and embeddings work as for
-hosted providers, and \code{\link[=llm_next_token]{llm_next_token()}}, \code{\link[=llm_continue]{llm_continue()}}, and
-\code{\link[=llm_score]{llm_score()}} give token-level access. For embedding models,
+\item OpenAI uses Chat Completions by default. LLMR uses Responses for
+models and tool requests that require it or when you set
+\code{use_responses_api = TRUE}. Both routes accept PDFs as file parts.
+LLMR puts system text first as a developer message for GPT-6.2 and
+later on the Responses API. The reply records the switch to the
+Responses API in \code{adjustments}.
+\item Anthropic accepts images and PDF documents. Text blocks hold
+the reply unless LLMR requested a schema tool and Claude called it.
+See \code{\link[=enable_structured_output]{enable_structured_output()}} for the models that take a native schema.
+A refusal has finish reason \code{"filter"}. Use \code{anthropic_beta} to set
+the \code{anthropic-beta} header.
+\item Gemini uses \code{generateContent}. It keeps function calls and their
+thought signatures together. Use \code{vertex = TRUE} with \code{project} for
+Vertex AI.
+\item Use \code{deepseek-flash} or \code{deepseek-v4-pro} with DeepSeek.
+Set \code{thinking = FALSE} for a non-reasoning call.
+\item On Together, \code{thinking = FALSE} turns reasoning off for models
+that can work without it. On xAI this works for Grok 4.3. Later Grok
+models always reason, so LLMR leaves the setting out and records it.
+\item \strong{Ollama (local).} LLMR uses OpenAI-compatible endpoints
+at \verb{http://localhost:11434/v1/*} without an Authorization header.
+Use \code{api_url} to change the endpoint.
+\item \strong{Alibaba and Moonshot.} LLMR uses the international hosts
+\code{dashscope-intl.aliyuncs.com} and \code{api.moonshot.ai} by default.
+Use \code{api_url} to specify \code{dashscope.aliyuncs.com} or
+\code{api.moonshot.cn} for a mainland China account.
+\item \strong{OpenRouter.} Use \code{OPENROUTER_API_KEY} for its hosted
+chat models. You can add the optional \code{HTTP-Referer} and \code{X-Title}
+headers with the \code{req_builder} hook in \code{\link[=llm_config]{llm_config()}}.
+\item \strong{Local models (llama.cpp).} Use \code{provider = "llamacpp"}
+with a model name or Hugging Face address. At an interactive
+console, LLMR offers to download missing files as described in
+\code{\link[=llm_local_install]{llm_local_install()}}. LLMR starts the server when you first use
+the model. You do not need to supply an API key for this server.
+Use \code{\link[=llm_next_token]{llm_next_token()}}, \code{\link[=llm_continue]{llm_continue()}} or \code{\link[=llm_score]{llm_score()}} to work
+with individual tokens.
 For chat models, \code{thinking = FALSE} turns off the reasoning step
 of models such as Qwen3 through their chat template. For embedding
-models,
-\verb{task =} selects the model's task prefix and \verb{dimensions =}
-truncates to a trained size. With \code{api_url}, a llama.cpp server the
-user runs is used instead, with the key in \code{LLAMACPP_API_KEY} when
-it needs one.
-\item \strong{Meta (Muse):} \code{provider = "meta"} calls the Meta Model API
-(\code{api.meta.ai}) with the key in \code{META_API_KEY} or \code{MODEL_API_KEY}.
-Muse Spark always reasons: \code{reasoning_effort} accepts \code{"minimal"}
-through \code{"xhigh"} (\code{"none"} is refused), \code{stop} and \code{logprobs} are
-refused, and the reasoning text lands in the \code{thinking} field.
-Contributor mode trades your content for a lower price: Meta may
-train future models on the prompts and replies, so do not send
-personal, confidential, or IRB-protected data through it. Select it
-by naming the Contributor model, as in
-\code{llm_config("meta", "muse-spark-1.3-contributor")}. Contributor models
-carry a lower rate limit than Standard ones (150 requests per
-minute per team at the time of writing), which matters for
-\code{\link[=call_llm_par]{call_llm_par()}}; Muse Wonder has no Contributor variant. No
-embeddings or batch API.
-\item \strong{Error handling:} HTTP errors raise structured conditions
-classed by cause: \code{llmr_api_param_error}, \code{llmr_api_auth_error},
-\code{llmr_api_billing_error}, \code{llmr_api_rate_limit_error},
-\code{llmr_api_server_error}, \code{llmr_api_unknown_error}. Classification
-uses each provider's documented error codes, so the same signal is
-read per provider (OpenAI's \code{insufficient_quota} is an empty
-balance; DashScope's is throttling). Billing blocks are never
-retried. The condition fields carry status, code, request id, the
-parsed body (\code{response_body}), and, where supplied, the offending
-parameter.
+models, \code{task} selects the model's task prefix and \code{dimensions}
+shortens vectors to a supported size. Qwen3 Embedding defaults
+to \code{task = "query"}. Use \code{"document"} for passages. Nomic defaults
+to \code{"search_document"} and accepts \code{"search_query"}, \code{"clustering"}
+and \code{"classification"}. Use \code{prefix} to provide your own text.
+Replies from a local server that LLMR starts include the model
+file hash in \code{model_sha256} and the llama.cpp build in
+\code{runtime_build}. The \code{device} field identifies the processor or GPU.
+Supply \code{api_url} to use your own llama.cpp server. Set
+\code{LLAMACPP_API_KEY} if that server requires a key.
+\item Use \code{llm_config("meta", "muse-spark-1.3")} with \code{META_API_KEY}
+or \code{MODEL_API_KEY}. Muse Spark returns reasoning in \code{thinking}.
+}
+}
+
+\section{Errors you can catch}{
+
+Use \code{tryCatch()} and read the explanation with \code{conditionMessage(e)}.
+Catch \code{llmr_api_error} for all API errors or select a cause by class.
+\itemize{
+\item \code{llmr_api_param_error} flags an invalid request.
+\item \code{llmr_api_auth_error} signals a missing key or denied access.
+\item \code{llmr_api_billing_error} signals a balance or spending limit.
+\item \code{llmr_api_rate_limit_error} and \code{llmr_api_server_error} can
+trigger retries in \code{\link[=call_llm_robust]{call_llm_robust()}}. An empty reply counts as a
+server error.
+\item \code{llmr_api_timeout_error} means the request reached its time
+limit. LLMR does not retry it.
+\item \code{llmr_api_unknown_error} covers other API failures.
+}
+These conditions have \code{provider}, \code{model}, \code{status_code}, \code{code},
+\code{param}, \code{request_id}, \code{retry_after} (seconds) and \code{response_body}.
+A field can be \code{NA} or \code{NULL} when unavailable. An error during a
+stream can also have class \code{llmr_stream_error} and carry \code{partial_text}.
+
+Other conditions have their own classes.
+\itemize{
+\item \code{llmr_reuse_miss} gives \code{provider}, \code{model} and \code{draw} when
+\code{reuse = "only"} cannot supply a reply. \code{draw} can be \code{NULL}.
+\item \code{llmr_local_declined} signals a canceled selection or download.
+\item \code{llmr_local_install_error} signals a missing installation
+or an installation failure. A failed Hugging Face lookup can
+supply \code{status_code}.
+\item \code{llmr_local_timeout} signals a device trial that ran out of
+time. It also inherits from \code{llmr_local_install_error}. Use the
+message for local errors. Declines and trial timeouts have no
+extra data fields.
+\item \code{llmr_tool_limit} means the next tool would exceed the call
+limit. With a hook or saved state, \code{tool_loop} holds progress.
 }
 }
 
 \section{Message normalization}{
 
-See the \emph{"multimodal shortcut"} described under \code{messages}. Internally,
-LLMR expands these into the provider's native request shape and tilde-expands
-local file paths.
+LLMR expands \code{~} in file paths supplied through a named character vector.
+It reads the files and includes their contents in the request format the
+provider accepts.
 }
 
 \section{Using a local Ollama server}{
 
-Ollama provides an OpenAI-compatible HTTP API on localhost by default. Start the
-daemon and pull a model first (terminal): \verb{ollama serve} (in background) and
-\verb{ollama pull llama3}. Then configure LLMR with
+Ollama provides an OpenAI-compatible HTTP API on localhost by default.
+Start the server with \verb{ollama serve} in the background, then run
+\verb{ollama pull llama3} in a terminal. Configure LLMR with
 \code{llm_config("ollama", "llama3", embedding = FALSE)} for chat or
 \code{llm_config("ollama", "nomic-embed-text", embedding = TRUE)} for embeddings.
-Override the endpoint with \code{api_url} if not using the default
+Use \code{api_url} to override the default endpoint,
 \verb{http://localhost:11434/v1/*}.
 }
 
 \examples{
 \dontrun{
-## 1) Basic generative call
-cfg <- llm_config("openai", "gpt-5-nano")
-call_llm(cfg, "Say hello in Greek.")
-
-## 2) Generative with rich return
+cfg <- llm_config("openai", "gpt-6-luna")
 r <- call_llm(cfg, "Say hello in Greek.")
 r
 as.character(r)
-finish_reason(r); tokens(r)
+finish_reason(r)
+tokens(r)
+r$adjustments
 
-## 3) Anthropic extended thinking (single example)
+# Manual thinking on Claude Sonnet 4.6
 ## max_tokens must cover the thinking budget plus the visible reply.
 a_cfg <- llm_config("anthropic", "claude-sonnet-4-6",
                     max_tokens = 20000,
@@ -149,7 +170,7 @@ r2 <- call_llm(a_cfg, "Compute 87*93 in your head. Give only the final number.")
 # reasoning text: r2$thinking
 # final text:     as.character(r2)
 
-## 4) Multimodal (named-vector shortcut)
+# Describe an image
 msg <- c(
   system = "Answer briefly.",
   user   = "Describe this image in one sentence.",
@@ -157,13 +178,13 @@ msg <- c(
 )
 call_llm(cfg, msg)
 
-## 5) Embeddings
+# Embeddings
 e_cfg <- llm_config("voyage", "voyage-3.5-lite",
                     embedding = TRUE)
 emb_raw <- call_llm(e_cfg, c("first", "second"))
 emb_mat <- parse_embeddings(emb_raw)
 
-## 6) With a chat session
+# Continue a conversation
 ch <- chat_session(cfg)
 ch$send("Say hello in Greek.")   # prints the same status line as `print.llmr_response`
 ch$history()

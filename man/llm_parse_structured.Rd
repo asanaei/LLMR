@@ -2,29 +2,28 @@
 % Please edit documentation in R/json_mode.R
 \name{llm_parse_structured}
 \alias{llm_parse_structured}
-\title{Parse structured output emitted by an LLM}
+\title{Parse a model's JSON reply}
 \usage{
 llm_parse_structured(x, strict_only = FALSE, simplify = FALSE)
 }
 \arguments{
-\item{x}{Character or \link{llmr_response}.}
+\item{x}{A character string or an \link{llmr_response}. The function uses the
+first element of a character vector.}
 
-\item{strict_only}{If TRUE, do not attempt recovery via substring extraction.}
+\item{strict_only}{Set to \code{TRUE} to parse only the full text after removing
+code fences.}
 
-\item{simplify}{Logical passed to jsonlite::fromJSON (\code{simplifyVector = FALSE} when FALSE).}
+\item{simplify}{Passed as \code{simplifyVector} to \code{\link[jsonlite:fromJSON]{jsonlite::fromJSON()}}.
+Leave this \code{FALSE} to keep JSON arrays as lists.}
 }
 \value{
-A parsed R object (list), or NULL on failure.
+A list with integer values converted to doubles, or \code{NULL} if
+parsing fails or yields a value that is not a list.
 }
 \description{
-Robustly parses an LLM's structured output (JSON). Works on character scalars
-or an \link{llmr_response}. Strips code fences first, then tries strict parsing,
-then attempts to extract the largest balanced \{...\} or [...].
-}
-\details{
-The return contract is list-or-NULL; scalar-only JSON is treated as failure.
-
-Numerics are coerced to double for stability.
+The function removes surrounding Markdown code fences and tries to parse
+the text as JSON. If that yields no list, it tries the largest section
+enclosed in matching braces \{...\} or brackets [...].
 }
 \examples{
 llm_parse_structured('{"score": 5, "label": "good"}')

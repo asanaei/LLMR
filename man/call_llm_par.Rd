@@ -2,7 +2,7 @@
 % Please edit documentation in R/LLM_parallel_utils.R
 \name{call_llm_par}
 \alias{call_llm_par}
-\title{Parallel LLM Processing with Tibble-Based Experiments (Core Engine)}
+\title{Run one model call per row}
 \usage{
 call_llm_par(
   experiments,
@@ -14,44 +14,43 @@ call_llm_par(
   memoize = FALSE,
   max_workers = NULL,
   progress = FALSE,
-  start_jitter = 0,
-  .request_hash = FALSE
+  start_jitter = 0
 )
 }
 \arguments{
-\item{experiments}{A tibble/data.frame with required list-columns 'config' (llm_config objects)
-and 'messages' (character vector OR message list).}
+\item{experiments}{A data frame with a \code{config} list-column of
+\code{\link[=llm_config]{llm_config()}} objects. The \code{messages} column holds one string per
+row or a list with one \code{\link[=call_llm]{call_llm()}} message specification per row.}
 
-\item{simplify}{If TRUE (default), provider, model, and the model parameters
-stored in each row's config are unnested into regular columns for easy
-filtering and grouping.}
+\item{simplify}{If TRUE (default), puts the provider, model, and model
+parameters from each row's config into separate columns for filtering
+and grouping.}
 
 \item{tries}{Integer. Total number of attempts per call (first call plus
 retries). Default is 10.}
 
-\item{wait_seconds}{Numeric. Initial wait time (seconds) before retry. Default is 2.}
+\item{wait_seconds}{Numeric. Initial wait time (seconds) before retry.
+Default is 2.}
 
-\item{backoff_factor}{Numeric. Multiplier for wait time after each failure. Default is 3.}
+\item{backoff_factor}{Multiplier for successive waits. The default
+is \code{120^(1/tries)}.}
 
 \item{verbose}{Logical. If TRUE, prints progress and debug information.}
 
 \item{memoize}{Logical. If TRUE, enables caching for identical requests.
-Note that under a multisession plan each worker process keeps its own
-cache, so deduplication is per worker, not global.}
+Under a multisession plan, each worker process keeps its own cache, so
+identical requests are cached separately by each worker.}
 
-\item{max_workers}{Integer. Maximum number of parallel workers. If NULL, auto-detects.}
+\item{max_workers}{Number of workers to start for this call. The default
+(\code{NULL}) depends on the number of rows and the model. LLMR ignores
+this argument when you have already set up workers.}
 
-\item{progress}{Logical. If TRUE, shows progress bar.}
+\item{progress}{Logical. If TRUE, shows a progress bar.}
 
 \item{start_jitter}{Each call starts after a uniformly distributed delay
 between 0 and \code{start_jitter} seconds. The default is 0 (no delay);
 set a few seconds when launching very large runs against a provider with
 strict burst limits.}
-
-\item{.request_hash}{Logical. If \code{TRUE}, append a \code{request_hash}
-column (the same key \code{\link{llm_request_hash}()} produces) so the
-results can be joined to the audit log. Default \code{FALSE}; the column is
-omitted unless requested.}
 }
 \value{
 An \code{llmr_experiment} tibble containing all original columns plus:
@@ -60,42 +59,82 @@ An \code{llmr_experiment} tibble containing all original columns plus:
 \item \code{raw_response_json} - raw JSON string (on failure: the
 provider's error body when available)
 \item \code{success}, \code{error_message}
-\item \code{finish_reason} - e.g. "stop", "length", "filter", "tool", or "error:\code{category}"
+\item \code{finish_reason} - e.g. "stop", "length", "filter", "tool",
+or "error:\code{category}"
 \item \code{sent_tokens}, \code{rec_tokens}, \code{total_tokens}, \code{reasoning_tokens}
+and \code{cached_tokens}
 \item \code{response_id}
 \item \code{duration} - seconds
 \item \code{status_code}, \code{error_code}, \code{bad_param} - error
-diagnostics (NA on success)
-\item \code{response} - the full \code{llmr_response} object (or \code{NULL} on failure)
+diagnostics (NA on success). \code{error_code} is \code{"llmr_not_sent"}
+when LLMR rejects a row before sending it.
+\item \code{response} - the full \code{llmr_response} object
+(or \code{NULL} on failure)
 }
 
-The \code{response} column holds \code{llmr_response} objects on success, or \code{NULL} on failure.
+The \code{response} column holds \code{llmr_response} objects on success, or \code{NULL}
+on failure. For managed local embeddings it holds the embedding response
+and \code{response_text} is \code{NA}.
+
+Each request has the time limit set by \code{\link[=llm_config]{llm_config()}} (600 seconds
+by default). A row that reaches the limit fails with \code{success = FALSE}
+and \code{finish_reason = "error:timeout"}. LLMR does not send it again.
+\code{\link[=call_llm_robust]{call_llm_robust()}} retries failures to connect.
+With \code{\link[=llm_log_enable]{llm_log_enable()}} set to \code{reuse = "only"}, a missing reply
+gives a failed row with \code{finish_reason = "error:reuse_miss"}.
 }
 \description{
-Processes experiments from a tibble where each row contains a config and message pair.
-This is the core parallel processing function. Metadata columns are preserved.
-Use \code{\link[=setup_llm_parallel]{setup_llm_parallel()}} when you want explicit control over workers.
+Each row pairs a configuration with a message. LLMR keeps the other
+columns and returns results in input order. Printing the result gives
+a summary line. Use \code{as.data.frame()} to display the rows.
 }
-\section{Parallel Workflow}{
+\section{Workers and memory}{
 
-Recommended workflow:
-\enumerate{
-\item Call \code{setup_llm_parallel()} once at the start of your script.
-\item Run one or more parallel experiments (e.g., \code{call_llm_broadcast()}).
-\item Call \code{reset_llm_parallel()} at the end to restore sequential processing.
-If the active future plan is sequential, this function temporarily switches
-to \code{multisession} for the duration of the call.
+\code{\link[=call_llm_par]{call_llm_par()}} gives each worker one row at a time. Each worker is
+an R process. Calls to a hosted model spend most of their time waiting
+for the network, so you can safely run more workers than CPU cores if
+you have enough memory. On Linux, a multisession worker used about
+135 MiB of resident memory after a small request. Larger inputs and
+extra packages can raise that figure.
+
+LLMR defaults to one fewer worker than the number of available cores,
+with a minimum of eight. The minimum falls to one when a job scheduler,
+\verb{R CMD check}, or a setting such as \code{mc.cores} limits the core count.
+\code{\link[=call_llm_par]{call_llm_par()}} starts at most one worker per row by default. It runs
+each managed local model separately and uses one worker per server slot,
+up to the number of rows for that model.
+
+With the future package's default sequential strategy, LLMR starts
+temporary multisession workers. LLMR keeps a worker pool you set up with
+\code{\link[=setup_llm_parallel]{setup_llm_parallel()}} or \code{\link[future:plan]{future::plan()}}. Use
+\code{setup_llm_parallel(strategy = "sequential")} to run in the current
+R process.
 }
+
+\section{Runners in other packages}{
+
+When a function in the LLMR family accepts \code{.runner}, you can pass
+\code{\link[=call_llm_par]{call_llm_par()}} or a function of \code{experiments} and \code{...} that returns
+one result per input row in order. Include the columns the calling
+function needs, such as \code{response_text} and \code{success}. A custom function
+can supply replies without sending requests.
+}
+
+\section{Random numbers}{
+
+The call preserves the caller's random stream. Each row gets its own
+parallel random stream. If a hook draws random numbers, repeating the
+same run with no draws in between gives the hook the same numbers.
 }
 
 \examples{
 \dontrun{
 # Simple example: Compare two models on one prompt
-cfg1 <- llm_config("openai", "gpt-4.1-nano")
+cfg1 <- llm_config("openai", "gpt-6-luna")
 cfg2 <- llm_config("groq", "openai/gpt-oss-20b")
 
 experiments <- tibble::tibble(
-  model_id = c("gpt-4.1-nano", "groq-gpt-oss-20b"),
+  model_id = c("gpt-6-luna", "openai/gpt-oss-20b"),
   config = list(cfg1, cfg2),
   messages = "Count the number of the letter e in this word: Freundschaftsbeziehungen "
 )
@@ -104,12 +143,15 @@ setup_llm_parallel(workers = 2)
 results <- call_llm_par(experiments, progress = TRUE)
 reset_llm_parallel()
 
-print(results[, c("model_id", "response_text")])
+as.data.frame(results)[c("model_id", "response_text")]
 
 }
 }
 \seealso{
-For setting up the environment: \code{\link{setup_llm_parallel}}, \code{\link{reset_llm_parallel}}.
-For simpler, pre-configured parallel tasks: \code{\link{call_llm_broadcast}}, \code{\link{call_llm_sweep}}, \code{\link{call_llm_compare}}.
-For creating experiment designs: \code{\link{build_factorial_experiments}}.
+To set up the environment, see \code{\link{setup_llm_parallel}} and
+\code{\link{reset_llm_parallel}}.
+For simpler, pre-configured parallel tasks, see
+\code{\link{call_llm_broadcast}}, \code{\link{call_llm_sweep}}, and
+\code{\link{call_llm_compare}}.
+To create experiment designs, see \code{\link{build_factorial_experiments}}.
 }

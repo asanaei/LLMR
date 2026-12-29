@@ -17,23 +17,23 @@ vector such as \code{c(person_age = "age")}, or \code{FALSE} to skip field extra
 \item{...}{Passed to \code{\link[=call_llm_par]{call_llm_par()}}.}
 }
 \value{
-A tibble of class \code{llmr_experiment}: the \code{\link[=call_llm_par]{call_llm_par()}} result with
-XML-like tags parsed by \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}} (adds \code{tags_ok}, \code{tags_data},
-and one column per requested tag or field).
+A tibble of class \code{llmr_experiment}, containing the \code{\link[=call_llm_par]{call_llm_par()}}
+result with XML-like tags parsed by \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}}. It adds
+\code{tags_ok}, \code{tags_data}, and one column per requested tag or field.
 }
 \description{
-Injects tag instructions into each experiment row, runs \code{\link[=call_llm_par]{call_llm_par()}},
-then parses XML-like tags from each response via \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}}.
+Adds tag instructions to each experiment row, runs \code{\link[=call_llm_par]{call_llm_par()}}, and
+parses XML-like tags from each response with \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}}.
 }
 \details{
-Character messages may refer to metadata columns of \code{experiments} (any
-column other than \code{config} and \code{messages}) as \code{{column}}. Each such
-placeholder is replaced by that row's value, inserted as text. Nothing inside
-braces is evaluated, and braces that do not name a column, such as example
-JSON or LaTeX, are sent as written. Doubled braces such as \code{{{column}}} are
-also sent as written, so template text from Jinja, Mustache, or Handlebars
-reaches the model unchanged. A placeholder that looks like a name but
-matches no column is sent as written, with a warning.
+Character messages may use \code{{column}} to refer to metadata columns in
+\code{experiments} (all columns except \code{config} and \code{messages}). Each placeholder
+is replaced with the row's value as text. Nothing inside braces is evaluated.
+Braces that do not name a column, such as those in example JSON or LaTeX,
+are sent as written. Doubled braces such as \code{{{column}}} are also sent as
+written, so templates from Jinja, Mustache, or Handlebars reach the model
+unchanged. If a placeholder looks like a name but matches no column, it is
+sent as written and a warning is issued.
 }
 \seealso{
 \code{\link[=call_llm_par]{call_llm_par()}}, \code{\link[=llm_parse_tags_col]{llm_parse_tags_col()}}, \code{\link[=llm_fn_tags]{llm_fn_tags()}},

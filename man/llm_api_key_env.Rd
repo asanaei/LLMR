@@ -7,36 +7,34 @@
 llm_api_key_env(var, required = TRUE, default = NULL)
 }
 \arguments{
-\item{var}{Name of the environment variable (e.g., "OPENAI_API_KEY"). A
-character vector is also accepted; the variables are tried in order and the
-first one that is set wins, which is convenient when a key may live under
-more than one name (e.g., \code{c("GROQ_API_KEY", "GROQ_KEY")}).}
+\item{var}{Name of the environment variable (e.g., "OPENAI_API_KEY"). If the
+key may be stored under more than one name, supply a character vector such
+as \code{c("GROQ_API_KEY", "GROQ_KEY")}. LLMR uses the first nonempty value.}
 
-\item{required}{If TRUE, a missing variable raises an authentication error at
-call time. If FALSE, a missing variable resolves to an empty key, which is
-appropriate for providers that do not require authentication (e.g., a local
-Ollama server).}
+\item{required}{The default \code{TRUE} raises an authentication error at call
+time if all variables and the default lack a value. Use \code{FALSE} to allow
+an empty key for a server that accepts one.}
 
-\item{default}{Optional default used if the environment variable is not set.}
+\item{default}{Optional value to use when all listed variables are unset
+or empty. Use an environment variable to keep the key out of saved objects.}
 }
 \value{
-A secret handle to pass as \code{api_key = llm_api_key_env("VARNAME")} in
-\code{\link[=llm_config]{llm_config()}}.
+An \code{llmr_secret} for \code{api_key} in \code{\link[=llm_config]{llm_config()}}. Its \code{ref} field
+holds the variable names in lookup order.
 }
 \description{
-Reference an API key by the name of the environment variable that holds it,
-so the secret never appears in your R code or saved objects. Store the key in
-your shell profile or in \verb{~/.Renviron} (e.g. \code{OPENAI_API_KEY=sk-...}).
+Refer to an API key by the name of its environment variable. This keeps the
+key out of your R code and saved objects. Store the key in your shell profile
+or in \verb{~/.Renviron}.
 }
 \details{
-Best practice is to not pass a key explicitly at all: \code{\link[=llm_config]{llm_config()}} already
-looks up the standard variable for each provider (\verb{<PROVIDER>_API_KEY}, then
-\verb{<PROVIDER>_KEY}). Use \code{llm_api_key_env()} only when your variable has a
-non-standard name.
+To use the standard variable for a provider, leave the key out of
+\code{\link[=llm_config]{llm_config()}}. It looks up \verb{<PROVIDER>_API_KEY}, then \verb{<PROVIDER>_KEY}.
+Use \code{llm_api_key_env()} only when your variable has a non-standard name.
 }
 \examples{
 cfg <- llm_config(
-  "openai", "gpt-4o-mini",
+  "openai", "gpt-6-luna",
   api_key = llm_api_key_env("MY_OPENAI_KEY")
 )
 }

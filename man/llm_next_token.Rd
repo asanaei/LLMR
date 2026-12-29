@@ -40,21 +40,21 @@ file's sha256, the llama.cpp build, the device, and the context text.
 }
 \description{
 Returns the model's probability distribution over the next token after a
-context: the chat template applied to \code{messages}, or the raw \code{prompt},
-followed by \code{prefill}. The probabilities are the model's own, before any
-sampling setting (temperature, top-k, top-p) acts, so they do not depend
-on the configuration's sampling parameters.
+context. The context is the chat template applied to \code{messages} or the
+raw \code{prompt}, followed by \code{prefill}. The probabilities come before sampling
+(temperature, top-k, top-p), so they do not depend on the configuration's
+sampling parameters.
 }
 \details{
-llama.cpp computes the probabilities in single precision: the whole
+llama.cpp computes the probabilities in single precision. The whole
 vocabulary sums to 1 within about 5e-4, and a value can differ by about
 3e-4 with the number of tokens requested. The values also depend on the
 device (see \code{\link[=llm_local_start]{llm_local_start()}}).
 }
 \examples{
-if (llm_local_ready("smollm2-135m")) {
-  cfg <- llm_config("llamacpp", "smollm2-135m")
-  llm_local_start("smollm2-135m", threads = 2)
+if (llm_local_ready("smollm2-360m")) {
+  cfg <- llm_config("llamacpp", "smollm2-360m")
+  llm_local_start("smollm2-360m", threads = 2)
   llm_next_token(cfg, prompt = "The capital of France is", top_n = 5)
   llm_local_stop()
 }

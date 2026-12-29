@@ -18,8 +18,6 @@
 \code{x} invisibly (for \code{print}); a character vector (for \code{format}).
 }
 \description{
-Configurations never print their key: a literal key shows as
-\verb{<llmr_secret: literal>} and an environment reference as
-\verb{<llmr_secret: env:VARNAME>}, so configs are safe to print in scripts,
-logs, and rendered documents.
+A literal key appears as \verb{<llmr_secret: literal>} and an environment
+reference as \verb{<llmr_secret: env:VARNAME>}.
 }

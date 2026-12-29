@@ -7,14 +7,15 @@
 llm_tool(fn, name, description, parameters = NULL, required = NULL)
 }
 \arguments{
-\item{fn}{The R function to expose. It is called with the model's arguments
-matched by name, so use the same parameter names as in \code{parameters}.}
+\item{fn}{The R function to make available to the model. Its arguments are
+matched to the model's by name, so use the same parameter names as in
+\code{parameters}.}
 
-\item{name}{Tool name shown to the model (letters, digits, \verb{_}, \code{-}).}
+\item{name}{Start the name with a letter. Use letters, digits, \verb{_} or \code{-}.}
 
 \item{description}{One or two sentences telling the model what the tool does
-and when to use it. Write it for the model, not for a human reader; it is
-the only documentation the model sees.}
+and when to use it. It is the only documentation the model sees, so write
+it for the model.}
 
 \item{parameters}{Either a named list of JSON-Schema property definitions,
 e.g. \code{list(city = list(type = "string", description = "City name"))}, or a
@@ -28,11 +29,8 @@ parameter names when \code{parameters} is a property list.}
 An object of class \code{llmr_tool}.
 }
 \description{
-Wraps an R function with the name, description, and JSON-Schema argument
-specification that providers need for native tool calling. Pass a list of
-tools to \code{\link[=call_llm_tools]{call_llm_tools()}} (or to a \code{chat_session()} via that function),
-which executes the calls the model makes and returns the model's final
-answer.
+Describe an R function and its arguments for the model, then pass the tool
+to \code{\link[=call_llm_tools]{call_llm_tools()}} to run it.
 }
 \examples{
 weather <- llm_tool(

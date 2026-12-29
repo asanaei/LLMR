@@ -1,286 +1,119 @@
 ---
-title: "Schema-validated output in LLMR"
+title: "Read and check structured replies"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{JSON output vs. schema-validated output in LLMR}
+  %\VignetteIndexEntry{Read and check structured replies}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true") )
-```  
-
-
-## Overview
-
-JSON mode asks the model for a JSON object; it is easy to request but gives
-weak guarantees about shape. Schema output supplies a JSON Schema and requests
-strict validation, which is more reliable when the provider enforces it.
-Enforcement and request shapes differ across providers, so this vignette
-relies on defensive parsing and local validation rather than trusting any one
-provider's guarantee.
-
----
-
-## What the major providers actually support
-
-- **OpenAI-compatible (OpenAI, Groq, Together, x.ai, DeepSeek, Alibaba/Qwen, Zhipu, Moonshot, Xiaomi)**  
-  Chat Completions accept a `response_format` (e.g., `{"type":"json_object"}` or a JSON-Schema payload). Enforcement varies by provider but the interface is OpenAI-shaped.  
-  See [OpenAI Structured Outputs cookbook](https://cookbook.openai.com/examples/structured_outputs_intro), [Groq API (OpenAI-compatible)](https://console.groq.com/docs/structured-outputs), [Together: OpenAI compatibility](https://docs.together.ai/docs/json-mode), [x.ai: OpenAI API schema](https://docs.x.ai/docs/guides/structured-outputs), [DeepSeek: OpenAI-compatible endpoint](https://api-docs.deepseek.com/guides/json_mode)
-
-- **Anthropic (Claude)**  
-  No global "JSON mode." Instead, you **define a tool** with an **`input_schema`** (JSON Schema) and **force** it via `tool_choice`, so the model must return a JSON object that validates the schema.  
-  See [Anthropic Messages API: tools & `input_schema`](https://platform.claude.com/docs/en/api/messages#tools)
-
-- **Google Gemini (REST)**  
-  Set `responseMimeType = "application/json"` in `generationConfig` to request JSON. Gemini 2.5+ models also accept **`responseJsonSchema`** (standard JSON Schema), which `enable_structured_output()` sends by default when you supply a schema; set `gemini_enable_response_schema = FALSE` in the config for an older model that rejects it.  
-  See [Gemini documentation](https://ai.google.dev/gemini-api/docs/)
----
-
-## Why prefer schema output?
-
-- **Deterministic downstream code**: predictable keys/types enable typed transforms.  
-- **Safer integrations**: strict mode avoids extra keys, missing fields, or textual preambles.  
-- **Faster failure**: invalid generations fail early, where retry/backoff is easy to manage.
-
-## Why JSON-only still matters
-
-- **Broadest support** across models/providers/proxies.  
-- **Low ceremony** for exploration, labeling, and quick prototypes.
-
----
-
-## Quirks you will hit in practice
-
-- Models often wrap JSON in **code fences** or add pre/post text.  
-- Arrays/objects appear where you expected scalars; **ints vs doubles** vary by provider/sample.  
-- **Safety/length caps** can truncate output; detect and handle "finish_reason = length/filter."  
-
-### LLMR helpers for common parsing failures
-
-- `llm_parse_structured()` strips fences and extracts the **largest balanced** `{...}` or `[...]` before parsing.  
-- `llm_parse_structured_col()` hoists fields (supports dot/bracket paths and JSON Pointer) and keeps non-scalars as list-columns.  
-- `llm_validate_structured_col()` validates locally via **jsonvalidate (AJV)**.  
-- `enable_structured_output()` flips the right provider switch (OpenAI-compat `response_format`, Anthropic **tool + `input_schema`**, Gemini `responseMimeType` + `responseJsonSchema`).
-
----
-
-## Minimal patterns (guarded code)
-
-All chunks use a tiny helper so your document **knits even without API keys**.
-
-```{r}
-safe <- function(expr) tryCatch(expr, error = function(e) {message("ERROR: ", e$message); NULL})
+```{r execution, include = FALSE}
+live <- identical(tolower(Sys.getenv("LLMR_RUN_VIGNETTES", "false")), "true")
 ```
 
-### 1) JSON mode, no schema (works across OpenAI-compatible providers)
+JSON lets a model put several answers in one reply. A schema names
+the fields and says which values they can take. Use an `enum` to
+limit a field to a set of labels.
 
-```{r}
-safe({
-  library(LLMR)
-  cfg <- llm_config(
-    provider = "deepseek",              
-    model    = "deepseek-chat",
-    temperature = 0
-  )
-
-  # Flip JSON mode on (OpenAI-compat shape)
-  cfg_json <- enable_structured_output(cfg, schema = NULL)
-
-  res    <- call_llm(cfg_json, 'Give me a JSON object {"ok": true, "n": 3}.')
-  parsed <- llm_parse_structured(res)
-
-  cat("Raw text:\n", as.character(res), "\n\n")
-  str(parsed)
-})
+```{r schema}
+library(LLMR)
+schema <- list(
+  type = "object",
+  properties = list(
+    topic = list(type = "string", enum = list("fare", "timing")),
+    evidence = list(type = "string")
+  ),
+  required = list("topic", "evidence"),
+  additionalProperties = FALSE
+)
+rides <- data.frame(text = c("Tickets cost too much.", "The bus came late."))
+ask <- paste("Return JSON with topic (fare or timing) and evidence",
+             "(a short quote from the comment). Comment: {text}")
+cfg <- llm_config("groq", "openai/gpt-oss-20b")
 ```
 
-**What could still fail?** Proxies labeled "OpenAI-compatible" sometimes accept `response_format` but do not strictly enforce it; LLMR's parser recovers from fences or pre/post text.
-
----
-
-### 2) **Schema-constrained output on Groq** (open model)
-
-Groq serves `openai/gpt-oss-20b` with OpenAI-compatible APIs. Their
-**Structured Outputs** feature enforces JSON Schema and (notably) expects
-**all properties to be listed under `required`**.
-
-```{r}
-safe({
-  library(LLMR); library(dplyr)
-
-  # Schema: make every property required to satisfy Groq's stricter check
-  schema <- list(
-    type = "object",
-    additionalProperties = FALSE,
-    properties = list(
-      title = list(type = "string"),
-      year  = list(type = "integer"),
-      tags  = list(type = "array", items = list(type = "string"))
-    ),
-    required = list("title","year","tags")
-  )
-
-  cfg <- llm_config(
-    provider = "groq",
-    model    = "llama-3.1-8b-instant",
-    temperature = 0
-  )
-  cfg_strict <- enable_structured_output(cfg, schema = schema, strict = TRUE)
-
-  df  <- tibble(x = c("BERT paper", "Vision Transformers"))
-  out <- llm_fn_structured(
-    df,
-    prompt   = "Return JSON about '{x}' with fields title, year, tags.",
-    .config  = cfg_strict,
-    .schema  = schema,          # send schema to provider
-    .fields  = c("title","year","tags"),
-    .validate_local = TRUE
-  )
-
-  out |>
-    select(structured_ok, structured_valid, title, year, tags) |>
-    print(n = Inf)
-})
+```{r code, eval = live}
+coded <- llm_mutate(rides, answer, ask, .config = cfg,
+                    .structured = TRUE, .schema = schema)
+coded[c("answer_ok", "structured_ok", "structured_valid", "topic", "evidence")]
 ```
 
-If your key is set, you should see `structured_ok = TRUE`, `structured_valid = TRUE`, plus parsed columns.
+`answer_ok` tells you whether the call succeeded. `structured_ok` tells
+you whether LLMR could read a JSON object or array. `structured_valid`
+tells you whether it met the schema. A valid answer can still misquote
+a rider or choose the wrong topic.
 
-**Common gotcha**: If Groq returns a 400 error complaining about `required`, ensure **all properties** are listed in the `required` array. Groq's structured output implementation is stricter than OpenAI's.
+## Check replies you already have
 
----
-
-### 3) DeepSeek: JSON-object mode with local validation
-
-```{r}
-safe({
-  library(LLMR)
-  schema <- list(
-    type="object",
-    properties=list(answer=list(type="string"), confidence=list(type="number")),
-    required=list("answer","confidence"),
-    additionalProperties=FALSE
-  )
-
-  cfg <- llm_config("deepseek", "deepseek-chat")
-  cfg <- enable_structured_output(cfg, schema = schema, name = "llmr_schema")
-
-  res <- call_llm(cfg, c(
-    system = "Return only the JSON object that matches the schema.",
-    user   = "Answer: capital of Japan; include confidence in [0,1]."
-  ))
-
-  parsed <- llm_parse_structured(res)
-  str(parsed)
-})
+```{r parse}
+replies <- data.frame(response_text = c(
+  '{"topic":"fare","evidence":"cost too much"}',
+  'Answer: {"topic":"time","evidence":"late"}',
+  'I cannot tell.'
+))
+parsed <- llm_parse_structured_col(replies, fields = c("topic", "evidence"))
+parsed[c("structured_ok", "topic", "evidence")]
 ```
 
----
+`llm_parse_structured()` strips code fences and tries to read the whole
+reply. If that fails, it tries the largest balanced object or array.
+Set `strict_only = TRUE` to skip that second attempt.
 
-### 4) Groq: another structured output example
-
-```{r}
-safe({
-  library(LLMR)
-
-  cfg <- llm_config(
-    "groq", "openai/gpt-oss-20b"
-  )
-
-  schema <- list(
-    type = "object",
-    properties = list(name = list(type = "string"),
-                      score = list(type = "number")),
-    required = list("name", "score"),
-    additionalProperties = FALSE
-  )
-  cfg_json <- enable_structured_output(cfg, schema = schema)
-
-  res <- call_llm(cfg_json, c(
-    system = "Reply as JSON only.",
-    user   = "Produce fields name and score about 'MNIST'."
-  ))
-  str(llm_parse_structured(res))
-})
+```{r validate}
+checked <- llm_validate_structured_col(parsed, schema)
+checked[c("structured_valid", "structured_error")]
 ```
 
----
+The second reply parses, but `"time"` falls outside the allowed set.
+The third has no JSON. Validation requires the optional `jsonvalidate`
+package. Without it, LLMR warns and returns `NA` for the validation
+columns. Check these flags before analyzing the extracted fields.
+A validation failure does not trigger a retry.
 
-## Defensive patterns (no API calls)
+For nested data, name the destination column and give the path to
+its value. Both path styles number array elements from zero.
 
-````{r}
-safe({
-  library(LLMR); library(tibble)
-
-  messy <- c(
-    '```json\n{"x": 1, "y": [1,2,3]}\n```',
-    'Sure! Here is JSON: {"x":"1","y":"oops"} trailing words',
-    '{"x":1, "y":[2,3,4]}'
-  )
-
-  tibble(response_text = messy) |>
-    llm_parse_structured_col(
-      fields = c(x = "x", y = "/y/0")   # dot/bracket or JSON Pointer
-    ) |>
-    print(n = Inf)
-})
-````
-
-**Why this helps**
-Works when outputs arrive fenced, with pre/post text, or when arrays sneak in. Non-scalars become list-columns (set `allow_list = FALSE` to force scalars only).
-
----
-
-## Parallel execution with schema validation
-
-For production ETL workflows, combine schema validation with parallelization:
-
-```{r, eval=FALSE}
-library(LLMR); library(dplyr)
-
-cfg_with_schema = llm_config('deepseek','deepseek-chat')
-  
-setup_llm_parallel(workers = 10)
-
-### Assuming there is a large data frame large_df
-
-large_df |>
-  llm_mutate_structured(
-    result,
-    prompt = "Extract: {text}",
-    .config = cfg_with_schema,
-    .schema = schema,
-    .fields = c("label", "score"),
-    tries = 3  # auto-retry failures
-  )
-
-reset_llm_parallel()
+```{r paths}
+x <- data.frame(response_text = '{"ride":{"stops":["Main","State"]}}')
+llm_parse_structured_col(x, c(first = "ride.stops[0]", second = "/ride/stops/1"))
 ```
 
-This processes thousands of rows efficiently with automatic retries and validation.
+## What the provider receives
 
----
+For one call, use `enable_structured_output(cfg, schema)` and pass
+the returned configuration to `call_llm()`. The tidy functions above
+do this for you.
 
-## Choosing the mode
+* **OpenAI** uses `response_format` on Chat Completions and `text.format`
+  on Responses. [Groq](https://console.groq.com/docs/structured-outputs)
+  supports strict schemas on `openai/gpt-oss-20b`. In strict mode,
+  LLMR fills in missing `required` and `additionalProperties` fields.
+  List all properties as required and set `additionalProperties = FALSE`.
+* **Anthropic** receives a [native schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+  in `output_config.format` on Opus and Sonnet from 5.5 and on Fable
+  and Mythos from 5.1. LLMR closes each object to extra fields and
+  rejects recursive schemas. It reads JSON from the reply text.
+  On models such as Haiku 5.5, LLMR normally requests a particular
+  tool and reads its arguments. Manual thinking on Claude 4.5 and
+  later selects the native format. Without a schema, LLMR leaves the
+  Claude configuration alone.
+* **Gemini** receives `responseJsonSchema` and the JSON media type.
+  Set `gemini_enable_response_schema = FALSE` in `llm_config()` to
+  request only the media type.
+* **DeepSeek**, Xiaomi, Alibaba, Zhipu and Moonshot receive a request for
+  a JSON object. Describe the fields in your message. LLMR checks the
+  schema locally. On compatible chat services, LLMR adds a sentence
+  asking for JSON in object mode if the messages omit the word JSON.
 
-* **Reporting / ETL / metrics:** Schema mode; fail fast and retry.
-* **Exploration / ad-hoc:** JSON mode + recovery parser.
-* **Lightweight field extraction:** Tag mode with `.tags`; useful when strict
-  schema support is unavailable or unnecessarily heavy.
-* **Cross-provider code:** Always wrap provider toggles with `enable_structured_output()` and run `llm_parse_structured()` + local validation.
+## Repeat a structured call
 
----
+```{r draws, eval = live}
+draws <- llm_replicate(rides, answer, ask, cfg, .times = 3,
+                       .structured = TRUE, .schema = schema)
+draws[c("topic_1", "topic_2", "topic_3")]
+llm_agreement(draws, prefix = "topic")
+```
 
-## References
-
-* OpenAI: Structured Outputs cookbook: [https://cookbook.openai.com/examples/structured_outputs_intro](https://cookbook.openai.com/examples/structured_outputs_intro)
-* Groq: Structured Outputs: [https://console.groq.com/docs/structured-outputs](https://console.groq.com/docs/structured-outputs)
-* Together: Structured Output: [https://docs.together.ai/docs/json-mode](https://docs.together.ai/docs/json-mode)
-* x.ai: Structured Output: [https://docs.x.ai/docs/guides/structured-outputs](https://docs.x.ai/docs/guides/structured-outputs)
-* DeepSeek: JSON Mode: [https://api-docs.deepseek.com/guides/json_mode](https://api-docs.deepseek.com/guides/json_mode)
-* Anthropic: Messages API, tools & `input_schema`: [https://platform.claude.com/docs/en/api/messages#body-tool-choice](https://platform.claude.com/docs/en/api/messages#body-tool-choice)
-* Google Gemini: Structured Output: [https://ai.google.dev/gemini-api/docs/structured-output](https://ai.google.dev/gemini-api/docs/structured-output)
-
+Each field gets a column for each draw, including `evidence_1` through
+`evidence_3`. Failed validation leaves the extracted fields missing.
+Use `.fields = FALSE` to keep the replies as `answer_1` through `answer_3`.

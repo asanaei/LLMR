@@ -7,33 +7,33 @@
 llm_logprobs(x)
 }
 \arguments{
-\item{x}{An \link{llmr_response} object (from \code{\link[=call_llm]{call_llm()}} and friends), or a
-result frame from \code{\link[=call_llm_par]{call_llm_par()}} (whose \code{response} list-column holds the
-response objects).}
+\item{x}{An \link{llmr_response} object (from \code{\link[=call_llm]{call_llm()}} or related functions),
+or a result frame from \code{\link[=call_llm_par]{call_llm_par()}} (whose \code{response} list-column
+holds the response objects).}
 }
 \value{
-For a single response: a tibble with one row per generated token:
-\code{token} (character), \code{logprob} (double), and \code{top_logprobs} (a list-column
-of data frames with the \code{k} most likely alternatives at that position,
-when requested). Returns a zero-row tibble when the response carries no
-logprobs. For a result frame: a list of such tibbles, one per row.
+For a single response, a tibble with one row per generated token
+and columns \code{token} (character), \code{logprob} (double), and \code{top_logprobs}
+(a list-column of data frames with the \code{k} most likely alternatives at
+that position, when requested). The tibble has no rows if the response
+has no log-probabilities. For a result frame, a list of such tibbles,
+one per row.
 }
 \description{
-Token-level log-probabilities turn a classification into a measurement: the
-probability the model assigned to its own answer is a confidence score you
-can calibrate, threshold, or carry into downstream models as a soft label.
-Request them at config time (\code{llm_config(..., logprobs = TRUE, top_logprobs = 5)}); this helper then returns them tidily.
+Request token probabilities with \code{logprobs = TRUE} and, for example,
+\code{top_logprobs = 5}. LLMR reads Chat Completions and Gemini formats.
+A probability describes one token given the text before it. A label
+can span several tokens.
 }
 \examples{
 \dontrun{
-# Provider support varies; deepseek-chat and OpenAI expose logprobs,
-# Anthropic does not, and several hosts reject the flag model by model.
-cfg <- llm_config("deepseek", "deepseek-chat",
+# Check whether the model supports token probabilities.
+cfg <- llm_config("deepseek", "deepseek-flash", thinking = FALSE,
                   logprobs = TRUE, top_logprobs = 3, temperature = 0)
 r <- call_llm(cfg, "Answer with one word: is water wet?")
 llm_logprobs(r)
 
-# Confidence of the first answer token:
+# Probability of the first answer token
 exp(llm_logprobs(r)$logprob[1])
 }
 }

@@ -2,56 +2,45 @@
 % Please edit documentation in R/LLM_parallel_utils.R
 \name{call_llm_sweep}
 \alias{call_llm_sweep}
-\title{Parallel API calls: Parameter Sweep - Vary One Parameter, Fixed Message}
+\title{Vary one setting for a fixed message}
 \usage{
 call_llm_sweep(base_config, param_name, param_values, messages, ...)
 }
 \arguments{
 \item{base_config}{Base llm_config object to modify.}
 
-\item{param_name}{Character. Name of the parameter to vary (e.g., "temperature", "max_tokens").}
+\item{param_name}{Character. Name of the parameter to vary
+(e.g., "temperature", "max_tokens").}
 
 \item{param_values}{Vector. Values to test for the parameter.}
 
-\item{messages}{A character vector or a list of message objects (same for all calls).}
+\item{messages}{A character vector or a list of message objects
+(same for all calls).}
 
-\item{...}{Additional arguments passed to \code{call_llm_par} (e.g., tries, verbose, progress).}
+\item{...}{Additional arguments passed to \code{call_llm_par}
+(e.g., tries, verbose, progress).}
 }
 \value{
-An \code{llmr_experiment} tibble with columns: swept_param_name, the varied parameter column,
-the \code{config} list-column (so \code{\link[=llm_par_resume]{llm_par_resume()}} can re-run failures),
-provider, model, all other model parameters, response_text,
-raw_response_json, success, error_message, and the other diagnostics
-documented in \code{\link[=call_llm_par]{call_llm_par()}}.
+An \code{llmr_experiment} tibble with a column named by \code{param_name},
+the \code{config} and \code{messages} columns and the results of \code{\link[=call_llm_par]{call_llm_par()}}.
 }
 \description{
-Sweeps through different values of a single parameter while keeping the message constant.
-Perfect for hyperparameter tuning, temperature experiments, etc.
-Use \code{\link[=setup_llm_parallel]{setup_llm_parallel()}} when you want explicit control over workers.
+\code{\link[=call_llm_par]{call_llm_par()}} runs one row per value. If LLMR knows a model rejects
+a fixed temperature, it omits the value and records the change. In a
+temperature sweep, it fails rows with rejected values before sending.
+Check \code{bad_param} and \code{success}. If a field is absent from the entire
+API, such as \code{seed} on Anthropic, LLMR omits it even in a sweep.
 }
-\section{Parallel Workflow}{
-
-Recommended workflow:
-\enumerate{
-\item Call \code{setup_llm_parallel()} once at the start of your script.
-\item Run one or more parallel experiments (e.g., \code{call_llm_broadcast()}).
-\item Call \code{reset_llm_parallel()} at the end to restore sequential processing.
-If the active future plan is sequential, \code{\link[=call_llm_par]{call_llm_par()}} temporarily switches
-to \code{multisession} for the duration of the call.
-}
-}
-
 \examples{
 \dontrun{
   # Temperature sweep
-  config <- llm_config(provider = "groq", model = "openai/gpt-oss-20b")
-
-  messages <- "What is 15 * 23?"
+  config <- llm_config("deepseek", "deepseek-flash", thinking = FALSE)
+  messages <- "Give one reason to use a public library."
   temperatures <- c(0, 0.3, 0.7, 1.0, 1.5)
 
   setup_llm_parallel(workers = 4, verbose = TRUE)
   results <- call_llm_sweep(config, "temperature", temperatures, messages)
-  results |> dplyr::select(temperature, response_text)
+  as.data.frame(results)[c("temperature", "success", "response_text")]
   reset_llm_parallel(verbose = TRUE)
 }
 }

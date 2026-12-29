@@ -1,5 +1,5 @@
-##globalVariables.R
-## to prevent cran note
+# Column names evaluated in data frames and imports for the package.
+
 utils::globalVariables(
   c("config", "messages", "config_label",
     "message_label", "repetition",
@@ -17,8 +17,6 @@ utils::globalVariables(
 #' @importFrom vctrs vec_ptype_common vec_cast vec_c
 #' @importFrom rlang `:=` `%||%` .data
 #' @importFrom stats setNames runif
-#' @importFrom purrr map map2 keep compact detect list_transpose
+#' @importFrom purrr map map2 compact detect list_transpose
 #' @noRd
 NULL
-
-

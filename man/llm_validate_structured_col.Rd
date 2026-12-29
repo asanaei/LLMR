@@ -2,7 +2,7 @@
 % Please edit documentation in R/json_mode.R
 \name{llm_validate_structured_col}
 \alias{llm_validate_structured_col}
-\title{Validate structured JSON objects against a JSON Schema (locally)}
+\title{Validate structured JSON objects against a JSON Schema locally}
 \usage{
 llm_validate_structured_col(
   .data,
@@ -13,17 +13,19 @@ llm_validate_structured_col(
 \arguments{
 \item{.data}{A data.frame with a \code{structured_data} list-column.}
 
-\item{schema}{JSON Schema (R list)}
+\item{schema}{A JSON Schema as an R list.}
 
-\item{structured_list_col}{Column name with parsed JSON. Default "structured_data".}
+\item{structured_list_col}{Column name with parsed JSON. Default
+"structured_data".}
 }
 \value{
-\code{.data} with two added columns: \code{structured_valid} (logical) and
-\code{structured_error} (character; \code{NA} when valid).
+\code{.data} with \code{structured_valid} (logical) and \code{structured_error}
+(character; \code{NA} when valid).
 }
 \description{
-Adds \code{structured_valid} (logical) and \code{structured_error} (chr) by validating
-each row's \code{structured_data} against \code{schema}. No provider calls are made.
+Validates the parsed JSON in each row against \code{schema} and adds
+\code{structured_valid} (logical) and \code{structured_error} (character). It makes
+no provider calls.
 }
 \seealso{
 \code{\link[=llm_parse_structured_col]{llm_parse_structured_col()}}, \code{\link[=llm_fn_structured]{llm_fn_structured()}}

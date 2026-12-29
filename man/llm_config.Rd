@@ -2,7 +2,7 @@
 % Please edit documentation in R/LLMR.R
 \name{llm_config}
 \alias{llm_config}
-\title{Create an LLM configuration (provider-agnostic)}
+\title{Create an LLM configuration}
 \usage{
 llm_config(
   provider,
@@ -16,97 +16,69 @@ llm_config(
 )
 }
 \arguments{
-\item{provider}{Character scalar naming the backend. Known providers:
-\code{"openai"}, \code{"anthropic"}, \code{"gemini"}, \code{"groq"}, \code{"together"},
-\code{"deepseek"}, \code{"xai"}, \code{"xiaomi"}, \code{"alibaba"} (Alibaba Cloud DashScope,
-OpenAI-compatible mode; serves the Qwen models), \code{"zhipu"}, \code{"moonshot"},
-\code{"openrouter"} (an aggregator routing one OpenAI-compatible interface to
-many hosted models; model ids like \code{"openai/gpt-4o-mini"}),
-\code{"meta"} (the Meta Model API, serving the Muse models such as
-\code{"muse-spark-1.3"}), \code{"llamacpp"} (a model on this computer, installed
-with \code{\link[=llm_local_install]{llm_local_install()}}; see \code{\link[=llm_local_models]{llm_local_models()}}),
-\code{"voyage"} (embeddings only), and \code{"ollama"} (local server, usually
-keyless). Other names are accepted and routed through the
-OpenAI-compatible path.
+\item{provider}{Character scalar naming a provider in the table below.
+Other names use the OpenAI request format. Use \code{"llamacpp"} for models
+installed with \code{\link[=llm_local_install]{llm_local_install()}}. Voyage serves embeddings only.
 
-When \code{api_key} is omitted, LLMR reads the key from the environment using a
-formulaic default: it tries \verb{<PROVIDER>_API_KEY} and then \verb{<PROVIDER>_KEY},
-upper-cased (e.g. \code{OPENAI_API_KEY}, or \code{ALIBABA_API_KEY}/\code{ALIBABA_KEY}).
-Gemini with \code{vertex = TRUE} reads \code{VERTEX_ACCESS_TOKEN} instead, and Meta
-also falls back to \code{MODEL_API_KEY}, the name used in Meta's own
-documentation. For provider \code{gemini}, \code{GOOGLE_API_KEY} is also read after \code{GEMINI_API_KEY} and \code{GEMINI_KEY}.}
+LLMR looks for \verb{<PROVIDER>_API_KEY} and then \verb{<PROVIDER>_KEY} in
+uppercase at call time. Gemini also checks \code{GOOGLE_API_KEY} and
+Meta checks \code{MODEL_API_KEY}. Gemini on Vertex uses \code{VERTEX_ACCESS_TOKEN}.}
 
 \item{model}{Character scalar. Model name understood by the chosen provider.
-(e.g., \code{"gpt-4.1-nano"}, \code{"gpt-5-nano"}, \code{"gemini-2.5-flash-lite"},
-\code{"openai/gpt-oss-20b"}, etc.)}
+For example, use \code{"gpt-6-luna"} with OpenAI or \code{"openai/gpt-oss-20b"}
+with Groq.}
 
-\item{api_key}{Provider API key. Preferred form is \code{llm_api_key_env("VAR")},
-referencing an environment variable by name (see \code{provider} for the
-formulaic defaults). A bare environment-variable name or \code{"env:VAR"}
-string also works, as does a character vector of variable names tried in
-order. Supplying a literal key string is accepted but discouraged and
-triggers a warning. When omitted (or given as an empty string, which is
-what \code{Sys.getenv()} returns for an unset variable), the provider default
-is used. Printing a config never reveals the key.}
+\item{api_key}{Omit this argument to use the provider's default variables.
+Use \code{\link[=llm_api_key_env]{llm_api_key_env()}} if you store the key in an environment variable
+with a different name. You can also give an uppercase variable name,
+\code{"env:VAR"} or a vector of names to try in order.
+A literal key triggers a warning. An empty string warns and selects
+the default variable. Printing the configuration masks the key.}
 
-\item{troubleshooting}{Logical. If \code{TRUE}, prints the messages and the config
-for debugging. The API key is masked in this output, not shown.}
+\item{troubleshooting}{Set to \code{TRUE} to print the messages and configuration
+with the API key masked.}
 
-\item{base_url}{Optional character. Back-compat alias; if supplied it is
-stored as \code{api_url} in \code{model_params} and overrides the default endpoint.}
+\item{base_url}{An endpoint URL. LLMR stores it as \code{api_url}.}
 
-\item{embedding}{\code{NULL} (default), \code{TRUE}, or \code{FALSE}. If \code{TRUE}, the call
-is routed to the provider's embeddings API; if \code{FALSE}, to the chat API.
-Voyage is always routed to embeddings because it is an embeddings-only
-provider. For other providers, \code{NULL} infers embeddings when \code{model}
-contains \code{"embedding"}.}
+\item{embedding}{\code{NULL} (default), \code{TRUE}, or \code{FALSE}. Use \code{TRUE} for the
+provider's embeddings API and \code{FALSE} for its chat API. Voyage serves only
+embeddings, so LLMR always uses its embeddings API. With \code{NULL}, LLMR
+checks the kind of a known local model. Otherwise it looks for
+\code{"embedding"} in the model name.}
 
-\item{no_change}{Logical. If \code{TRUE}, LLMR \strong{never} auto-renames/adjusts
-provider parameters. If \code{FALSE} (default), well-known compatibility shims
-may apply (e.g., renaming OpenAI's \code{max_tokens} -> \code{max_completion_tokens}
-after a server hint; see \code{call_llm()} notes).}
+\item{no_change}{Set this to \code{TRUE} to send parameter names and values as
+written. Supply the provider's own fields. LLMR skips the system message
+that asks the model to return only a valid JSON object in
+\link[=enable_structured_output]{JSON object mode}.
+LLMR still supplies the output cap Anthropic requires.}
 
-\item{...}{Additional model parameters. LLMR understands a small canonical
-set spelled the OpenAI way and translates it per provider, so you can keep
-one vocabulary across backends:
+\item{...}{Model settings and connection details.
 \itemize{
-\item \code{temperature}, \code{top_p}, \code{top_k}, \code{max_tokens},
-\code{frequency_penalty}, \code{presence_penalty}, \code{repetition_penalty} --
-sampling controls. Parameters a provider does not accept are
-dropped with a console note (e.g., \code{repetition_penalty} for
-Gemini); spellings a provider renames are renamed
-(e.g., \code{max_tokens} becomes \code{maxOutputTokens} for Gemini).
-\item \code{seed} -- request reproducible sampling where supported
-(OpenAI-compatible providers and Gemini; Anthropic has no seed).
-Determinism is not guaranteed; record \code{model_version} from the
-response for the full picture.
-\item \code{logprobs}, \code{top_logprobs} -- token log-probabilities where
-supported (OpenAI-compatible chat APIs and Gemini). Retrieve them
-tidily with \code{\link[=llm_logprobs]{llm_logprobs()}}.
-\item \code{thinking_budget}, \code{include_thoughts} -- reasoning controls for
-Gemini and Anthropic. \code{thinking_budget} caps reasoning tokens
-(\code{thinkingConfig.thinkingBudget} on Gemini,
-\code{thinking.budget_tokens} on Anthropic, where it must be smaller
-than \code{max_tokens}). \code{include_thoughts = TRUE} asks Gemini to
-return its reasoning; Anthropic returns thinking blocks whenever
-thinking is on. Returned reasoning lands in the response's
-\code{thinking} field.
-\item \code{timeout} -- total request timeout in seconds (default 600; also
-settable globally via \code{options(llmr.timeout = ...)}). It must be
-one positive number; \code{Inf} removes the limit.
-\item \code{cache} -- set \code{cache = TRUE} to mark the system prompt and tools
-as cacheable for Anthropic (prompt caching). OpenAI, Gemini,
-DeepSeek, and several compatible providers cache long prompt
-prefixes automatically; cached token counts are reported in
-\code{tokens(x)$cached} either way.
-\item Anything else (e.g., \code{reasoning_effort}, \code{api_url},
-provider-specific flags) is forwarded verbatim on the
-OpenAI-compatible providers, so new provider features work
-without waiting for an LLMR release. Anthropic and Gemini have
-stricter request shapes: their builders send recognized fields
-only, and quietly note (once per session) anything they drop.
-The \code{req_builder} / \code{request_modifier} hooks remain the escape
-hatch for arbitrary fields on those providers.
+\item \code{max_tokens} limits output. It takes precedence over
+\code{max_completion_tokens} and \code{max_output_tokens}. LLMR sends \code{stop}
+or \code{stop_sequences} as an array under the provider's field name.
+\item \code{temperature}, \code{top_p} and \code{top_k} control sampling. LLMR
+also accepts \code{frequency_penalty}, \code{presence_penalty} and
+\code{repetition_penalty} where supported.
+\item \code{seed} requests repeatable sampling where supported. Check the
+served model in \code{model_version}. Results can still vary.
+\item \code{logprobs} and \code{top_logprobs} request token probabilities
+where supported. See \code{\link[=llm_logprobs]{llm_logprobs()}}.
+\item \code{reasoning_effort} sets the effort level. LLMR sends the value
+unchanged. See Thinking models below.
+\item \code{timeout} sets a time limit in seconds for each HTTP request,
+including batch and local requests. Supply one positive number
+or \code{Inf} to remove the limit. The default is 600 seconds.
+\code{options(llmr.timeout = ...)} sets the session default.
+\code{\link[=call_llm_stream]{call_llm_stream()}} applies the limit to silence between events.
+Other calls stop at the total limit with an
+\code{llmr_api_timeout_error}. LLMR does not repeat the request.
+\item \code{cache = TRUE} marks the system message and tools for caching
+on Anthropic. Some providers cache shared text automatically.
+Read the cached token count in \code{tokens(x)$cached} when available.
+\item OpenAI-compatible services receive extra fields as written.
+Use \code{request_modifier} to add fields outside the Anthropic or
+Gemini request settings.
 }}
 }
 \value{
@@ -116,38 +88,73 @@ An object of class \code{c("llm_config", provider)}. Fields:
 the API key.
 }
 \description{
-\code{llm_config()} builds a provider-agnostic configuration object that
-\code{call_llm()} (and friends) understand. You can pass provider-specific
-parameters via \code{...}; LLMR forwards them as-is, with a few safe conveniences.
+\code{llm_config()} records the model and its settings. \code{\link[=call_llm]{call_llm()}} translates
+the settings for the provider when it builds a request.
 }
+\section{Thinking models}{
+
+Claude Opus and Sonnet from version 5 and Haiku from 5.5 think by
+default. The output cap covers thinking and the visible answer. Anthropic
+requires a cap. LLMR supplies 16000 tokens on models that think by default
+and 2048 on other models. Anthropic recommends starting at 64000 for Opus 5.6
+at \code{xhigh} or \code{max} effort. Use \code{\link[=call_llm_stream]{call_llm_stream()}} or \code{\link[=llm_batch_submit]{llm_batch_submit()}}
+for caps that large or replies that may take more than ten minutes.
+
+Claude accepts \code{thinking = TRUE} or a native type such as \code{"adaptive"}.
+Manual thinking needs a \code{thinking_budget} of at least 1024 tokens.
+Set the cap above that budget. LLMR supplies 1024 if you omit the budget.
+Models that support only adaptive thinking omit the budget.
+\code{thinking = FALSE} takes precedence over a budget and asks the model
+to turn thinking off where possible.
+Sonnet 5.5 can think between tool calls with this setting.
+\code{include_thoughts = TRUE} requests summaries from Claude or Gemini. Read
+them in \code{response$thinking}.
+
+Gemini 3 and 4 use \code{reasoning_effort} as the thinking level. A level
+takes precedence over a budget. Gemini 2.5 Flash-Lite uses a budget.
+On GPT models that require reasoning to be off for custom sampling,
+set \code{reasoning_effort = "none"} if the model accepts it.
+}
+
+\section{Settings sent}{
+
+LLMR records changes in \code{adjustments} on the response. It prints a note
+once per model and parameter when it drops or replaces a setting,
+changes the route or supplies an output or thinking limit.
+
+\code{\link[=call_llm_par]{call_llm_par()}} fails a row before sending if its model rejects a setting
+and another row for the same provider and model gives that setting a
+different value or omits it. LLMR compares aliases and nested forms
+of the same setting together. \code{\link[=llm_par_resume]{llm_par_resume()}} includes successful
+rows in this comparison.
+LLMR omits settings absent from the provider's API, such as \code{seed} on
+Anthropic, even when you vary the setting across requests with
+\code{\link[=call_llm_sweep]{call_llm_sweep()}} or \code{\link[=call_llm_par]{call_llm_par()}}.
+
+LLMR adds \code{store = FALSE} on OpenAI's chat and Responses endpoints
+unless you set \code{store} or \code{no_change = TRUE}. It records this default
+silently. This asks OpenAI to skip storing the response for retrieval.
+OpenAI's abuse monitoring and other retention policies apply to these calls.
+}
+
 \section{Advanced hooks}{
 
-Three optional functions in \code{...} customize the HTTP exchange when a
-provider needs something unusual (a gateway header, an exotic body field, a
-nonstandard response envelope). All are applied on every request for every
-provider:
+The change record gives the field name and value type for edits by
+a request hook. It omits the values themselves.
 \itemize{
-\item \code{request_modifier}: \verb{function(body) -> body}, edits the JSON body
-before serialization (OpenAI-compatible chat paths).
-\item \code{req_builder}: \verb{function(req) -> req}, edits the \code{httr2} request
-(headers, URL, auth) just before it is performed.
-\item \code{response_modifier}: \verb{function(content) -> content}, edits the
-parsed JSON before LLMR interprets it.
+\item \code{request_modifier(body)} returns an edited generative request body.
+\item \code{req_builder(req)} returns an edited HTTP request before sending.
+\item \code{response_modifier(content)} returns the parsed reply for LLMR
+to interpret on a regular call.
 }
-}
-
-\section{Temperature range clamping}{
-
-Anthropic temperatures must be in \verb{[0, 1]}; others in \verb{[0, 2]}. Out-of-range
-values are clamped with a warning. Reasoning or thinking-oriented models may
-reject custom temperature values; omit \code{temperature} unless the selected
-model accepts it.
 }
 
 \section{Endpoint overrides}{
 
-You can pass \code{api_url} (or \verb{base_url=} alias) in \code{...} to point to gateways
-or compatible proxies.
+LLMR applies model rules on its own endpoints. It limits temperature
+to 0 through 1 on Anthropic and 0 through 2 elsewhere, with a warning.
+With \code{api_url} or \code{base_url}, supply the settings your server accepts.
+LLMR still translates field names for the request format.
 }
 
 \section{Vertex Gemini}{
@@ -157,11 +164,34 @@ Use \verb{provider = "gemini", vertex = TRUE} for Gemini on Vertex AI. Supply
 \code{VERTEX_ACCESS_TOKEN} and sends it as a Bearer token.
 }
 
+\section{Workers and memory}{
+
+\code{\link[=call_llm_par]{call_llm_par()}} gives each worker one row at a time. Each worker is
+an R process. Calls to a hosted model spend most of their time waiting
+for the network, so you can safely run more workers than CPU cores if
+you have enough memory. On Linux, a multisession worker used about
+135 MiB of resident memory after a small request. Larger inputs and
+extra packages can raise that figure.
+
+LLMR defaults to one fewer worker than the number of available cores,
+with a minimum of eight. The minimum falls to one when a job scheduler,
+\verb{R CMD check}, or a setting such as \code{mc.cores} limits the core count.
+\code{\link[=call_llm_par]{call_llm_par()}} starts at most one worker per row by default. It runs
+each managed local model separately and uses one worker per server slot,
+up to the number of rows for that model.
+
+With the future package's default sequential strategy, LLMR starts
+temporary multisession workers. LLMR keeps a worker pool you set up with
+\code{\link[=setup_llm_parallel]{setup_llm_parallel()}} or \code{\link[future:plan]{future::plan()}}. Use
+\code{setup_llm_parallel(strategy = "sequential")} to run in the current
+R process.
+}
+
 \examples{
 \dontrun{
 # Basic OpenAI config
-cfg <- llm_config("openai", "gpt-4.1-nano",
-temperature = 0.7, max_tokens = 300)
+cfg <- llm_config("openai", "gpt-6-luna", reasoning_effort = "none",
+                  temperature = 0.7, max_tokens = 300)
 
 # Generative call returns an llmr_response object
 r <- call_llm(cfg, "Say hello in Greek.")
@@ -169,19 +199,18 @@ print(r)
 as.character(r)
 
 # Embeddings (inferred from the model name)
-e_cfg <- llm_config("gemini", "gemini-embedding-001")
+e_cfg <- llm_config("gemini", "gemini-embedding-2")
 
-# Force embeddings even if model name does not contain "embedding"
+# Voyage always serves embeddings
 e_cfg2 <- llm_config("voyage", "voyage-3.5-lite", embedding = TRUE)
 
-# Gemini through Vertex AI. VERTEX_ACCESS_TOKEN should contain a Bearer token.
-v_cfg <- llm_config(
-  "gemini", "gemini-2.5-flash-lite",
-  vertex = TRUE,
-  project = "my-gcp-project",
-  location = "us-central1",
-  api_key = "VERTEX_ACCESS_TOKEN"
-)
+# Use the global Vertex endpoint for this model.
+project <- "my-gcp-project"
+model <- "gemini-3.5-flash-lite"
+v_cfg <- llm_config("gemini", model, vertex = TRUE, project = project,
+  base_url = paste0("https://aiplatform.googleapis.com/v1/projects/", project,
+                    "/locations/global/publishers/google/models/", model,
+                    ":generateContent"))
 }
 }
 \seealso{
@@ -190,4 +219,26 @@ v_cfg <- llm_config(
 \code{\link{llm_chat_session}},
 \code{\link{call_llm_par}},
 \code{\link{get_batched_embeddings}}
+}
+\section{Providers}{
+The table lists request formats. Claude also accepts native schemas on some models. See \code{\link{enable_structured_output}}.
+\tabular{llll}{
+Provider \tab Structured output \tab Embeddings \tab Batch \cr
+openai \tab json_schema \tab yes \tab yes \cr
+groq \tab json_schema \tab no \tab yes \cr
+together \tab json_schema \tab yes \tab no \cr
+deepseek \tab json_object \tab no \tab no \cr
+xiaomi \tab json_object \tab no \tab no \cr
+alibaba \tab json_object \tab no \tab no \cr
+zhipu \tab json_object \tab no \tab no \cr
+moonshot \tab json_object \tab no \tab no \cr
+xai \tab json_schema \tab no \tab no \cr
+openrouter \tab json_schema \tab no \tab no \cr
+meta \tab json_schema \tab no \tab no \cr
+ollama \tab json_schema \tab yes \tab no \cr
+llamacpp \tab json_schema \tab yes \tab no \cr
+anthropic \tab tool \tab no \tab yes \cr
+gemini \tab responseJsonSchema \tab yes \tab yes \cr
+voyage \tab none \tab yes \tab no
+}
 }

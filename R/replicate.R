@@ -1,90 +1,83 @@
-# replicate.R -----------------------------------------------------------------
-# Replication and inter-replicate agreement for LLM annotation.
-#
-# A single model run is one draw from a stochastic process. Methodological
-# guidance for LLM-assisted research asks for repeated runs and an agreement
-# statistic, exactly as one would report intercoder reliability for human
-# coders. llm_replicate() collects the draws; llm_agreement() computes the
-# reliability.
+# Repeat model calls and score agreement with other replies or a reference.
 
-#' Run the same prompt several times per row
+#' Run the same request several times per row
 #'
-#' Calls the model `.times` times for every row of `.data` (all replicates run
-#' through the parallel engine in one pass) and appends one column per
-#' replicate: `<output>_1`, `<output>_2`, .... Feed the result to
-#' [llm_agreement()] for per-row majority labels and overall reliability.
+#' `llm_replicate()` renders the messages once for the input frame and runs
+#' all replicates together. A fixed seed or zero temperature may produce nearly
+#' identical replicates. Use [llm_agreement()] to compare the results.
 #'
-#' Replication only measures sampling variability if the model can vary: with
-#' `temperature = 0` (or a fixed `seed`) most providers return nearly identical
-#' draws, which inflates agreement. Conversely, for measurement purposes you
-#' may want exactly that check: high disagreement at low temperature signals a
-#' prompt the model finds genuinely ambiguous.
-#'
-#' @param .data A data.frame / tibble.
+#' @param .data A data frame or tibble.
 #' @param output Unquoted base name for the replicate columns.
-#' @param prompt A glue template string evaluated against the columns of
-#'   `.data` (as in [llm_mutate()]).
-#' @param .config An [llm_config] object (generative).
-#' @param .times Number of replicates (default 3).
+#' @param prompt A glue template using columns of `.data`. Omit this when
+#'   supplying `.messages`.
+#' @param .config An [llm_config()] for a generative model.
+#' @param .times Number of replicates per row, at least two.
 #' @param .system_prompt Optional system message.
-#' @param ... Passed to [call_llm_par()] (e.g. `tries`, `progress`).
-#' @return `.data` with `.times` new character columns,
-#'   `<output>_1 ... <output>_<.times>` (`NA` where a call failed).
+#' @param ... Arguments passed to [call_llm_par()].
+#' @param .messages Message templates named by role, as in [llm_mutate()].
+#' @param .structured Set to `TRUE` to request JSON. This takes precedence over
+#'   tags.
+#' @param .schema Optional JSON schema for structured replies.
+#' @param .fields Fields to extract. Names give the output names. By default
+#'   LLMR extracts the top-level schema fields or all requested tags.
+#'   Use `FALSE` to keep each reply as text.
+#' @param .tags Names of XML-like tags to request and read.
+#' @param .labels Allowed free-text answers. See [llm_mutate()] for the
+#'   matching rule and output types. Use this without tags or JSON.
+#' @return The input frame with columns `<output>_1` through
+#'   `<output>_<.times>` and the `llmr_run` attribute for [report()].
+#'   Failed calls give `NA`. With `.labels`, unmatched replies also give
+#'   `NA` and `<output>_raw_1` through `<output>_raw_<.times>` hold the text.
+#'   When extracting fields, each field supplies its own column prefix.
+#'   A reply that fails local schema validation gives `NA` for each field.
+#'   An empty frame comes back unchanged.
 #' @examples
+#' df <- data.frame(reply = c("<tone>calm</tone>", "<tone>angry</tone>"))
+#' call_llm.echo <- function(config, messages, verbose = FALSE) messages[["user"]]
+#' reps <- llm_replicate(df, answer, "{reply}", llm_config("echo", "demo"),
+#'                       .tags = "tone", .times = 2, max_workers = 1)
+#' reps[c("tone_1", "tone_2")]
+#'
 #' \dontrun{
-#' cfg <- llm_config("groq", "openai/gpt-oss-20b", temperature = 1)
-#' df <- tibble::tibble(text = c("I loved it", "Meh", "Terrible service"))
-#' reps <- df |>
-#'   llm_replicate(sentiment,
-#'                 prompt = "Sentiment of '{text}'. One word: positive, negative, or neutral.",
-#'                 .config = cfg, .times = 5)
-#' llm_agreement(reps, prefix = "sentiment")
+#' cfg <- llm_config("groq", "openai/gpt-oss-20b")
+#' df <- data.frame(text = c("Lower fares.", "Run more buses."))
+#' schema <- list(type = "object", properties = list(
+#'   topic = list(type = "string", enum = list("fare", "timing"))),
+#'   required = list("topic"), additionalProperties = FALSE)
+#' reps <- llm_replicate(df, answer, "Classify this comment. {text}", cfg,
+#'                       .structured = TRUE, .schema = schema)
+#' llm_agreement(reps, prefix = "topic")
 #' }
 #' @seealso [llm_agreement()], [llm_mutate()], [call_llm_par()]
 #' @export
 llm_replicate <- function(.data, output, prompt, .config,
-                          .times = 3L, .system_prompt = NULL, ...) {
+                          .times = 3L, .system_prompt = NULL, ...,
+                          .messages = NULL, .structured = FALSE, .schema = NULL,
+                          .fields = NULL, .tags = NULL, .labels = NULL) {
   stopifnot(is.data.frame(.data), inherits(.config, "llm_config"))
-  if (.is_embedding_config(.config)) {
-    stop("llm_replicate() is for generative configs.", call. = FALSE)
-  }
   .times <- as.integer(.times)
   stopifnot(length(.times) == 1L, !is.na(.times), .times >= 2L)
   out_name <- rlang::as_name(rlang::ensym(output))
-  n <- nrow(.data)
-  if (n == 0L) return(.data)
-
-  rendered <- .llm_build_messages_df(.data, prompt = prompt,
-                                     .system_prompt = .system_prompt)
-
-  experiments <- tibble::tibble(
-    .rep     = rep(seq_len(.times), each = n),
-    .row     = rep(seq_len(n), times = .times),
-    config   = rep(list(.config), n * .times),
-    messages = rep(rendered, times = .times)
-  )
-
-  res <- call_llm_par(experiments, ...)
-  txt <- ifelse(res$success %in% TRUE, res$response_text, NA_character_)
-
-  out <- .data
-  for (r in seq_len(.times)) {
-    sel <- which(res$.rep == r)
-    sel <- sel[order(res$.row[sel])]
-    out[[paste0(out_name, "_", r)]] <- txt[sel]
+  if (!nrow(.data)) return(.data)
+  if (missing(prompt) && !is.null(.messages)) prompt <- NULL
+  if (!is.null(.labels) && (isTRUE(.structured) || !is.null(.tags))) {
+    stop("Use `.labels` for free text only. For a JSON field, set an enum in `.schema`.",
+         call. = FALSE)
   }
-  out
+
+  .config <- .llmr_local_config(.config)
+  if (.is_embedding_config(.config)) {
+    stop("llm_replicate() is for generative configs.", call. = FALSE)
+  }
+  .llm_run_rows(.data, out_name, prompt, .messages, .config, .system_prompt,
+                list(...), .structured, .schema, .fields, .tags, .labels, times = .times)
 }
 
 #' Agreement across replicated LLM annotations
 #'
-#' Computes per-row majority labels and overall reliability for replicate
-#' columns produced by [llm_replicate()] (or any set of columns holding
-#' repeated codings of the same units, including codings by different models
-#' or by humans). Reliability is reported as average pairwise percent
-#' agreement and Krippendorff's alpha for nominal data, the statistic
-#' reviewers most often ask for; alpha handles missing values (failed calls)
-#' gracefully.
+#' Compare repeated codes for the same units. The summary gives mean
+#' pairwise agreement and Krippendorff's alpha among the selected columns.
+#' A separate comparison scores each column against human labels.
 #'
 #' @param .data A data frame holding the replicate columns.
 #' @param cols Character vector naming the replicate columns. Alternatively
@@ -94,17 +87,18 @@ llm_replicate <- function(.data, output, prompt, .config,
 #' @param normalize If `TRUE` (default), values are compared after trimming
 #'   whitespace and lowercasing, so "Positive" and " positive" agree. Set to
 #'   `FALSE` for exact string comparison.
-#' @param metric Difference function for Krippendorff's alpha: `"nominal"`
-#'   (default, categories either match or do not), `"ordinal"` (ordered
-#'   categories), or `"interval"` (numeric distance). For `"ordinal"` and
-#'   `"interval"`, labels must parse as numbers, be ordered factors, or have an
-#'   explicit order supplied through `levels`. Explicit categorical levels are
-#'   treated as equally spaced for the interval metric. The default reproduces
-#'   the previous nominal-only behavior exactly.
-#' @param levels Optional character vector giving the category order for
-#'   `metric = "ordinal"` or `"interval"`. When omitted, a common ordered-factor
-#'   level set is used if present; otherwise every observed label must parse as
-#'   numeric.
+#' @param metric Distance for Krippendorff's alpha. Use `"nominal"` for
+#'   categories, `"ordinal"` for ranks or `"interval"` for numeric distances.
+#' @param levels Category order for ordinal or interval data. By default
+#'   LLMR uses shared ordered-factor levels or numeric values. Explicit
+#'   categories have equal spacing for interval data. With `reference`,
+#'   this argument also defines the allowed labels for any metric.
+#' @param reference Name of a separate column of human labels. This allows
+#'   a single model column. LLMR excludes missing reference values and
+#'   compares codes using label-match-v1 from [llm_mutate()]. It stops
+#'   and lists unknown reference values. Supply `levels` if the allowed
+#'   set extends beyond the factor levels, recorded labels or observed
+#'   model codes.
 #' @return An object of class `llmr_agreement`: a list with
 #'   \describe{
 #'     \item{`by_row`}{a tibble with one row per unit: `majority` (modal
@@ -114,22 +108,45 @@ llm_replicate <- function(.data, output, prompt, .config,
 #'       `mean_pairwise_agreement`, `krippendorff_alpha`, `n_unanimous`,
 #'       `n_ties`.}
 #'   }
-#'   Printing shows the summary.
+#'   With `reference`, the result also includes the following tables.
+#'   \describe{
+#'     \item{`reference`}{One row per column and, for at least three
+#'       columns, one for the majority of the matched labels. Unmatched
+#'       replies do not vote. Ties are unresolved. `column` identifies
+#'       the comparison. `n_missing_reference` counts excluded rows.
+#'       `n_compared` counts all other rows, split into `n_resolved` and
+#'       `n_unresolved`. `accuracy` divides `n_correct` by `n_compared`.
+#'       Its exact 95 percent binomial interval runs from `conf_low` to
+#'       `conf_high`. `accuracy_resolved` divides by `n_resolved`, with
+#'       limits `conf_low_resolved` and `conf_high_resolved`.
+#'       `krippendorff_alpha` uses resolved pairs.}
+#'     \item{`by_label`}{Each `column` and `label` has a `true_positive`
+#'       count. `precision` divides it by `n_predicted` and `recall` by
+#'       `n_reference`, including unresolved replies. `f1` requires both
+#'       rates to be defined.}
+#'     \item{`confusion`}{One table per comparison. Rows give reference
+#'       labels and columns give predictions, including `NA` for unresolved
+#'       replies. Undefined measures are `NA`.}
+#'   }
+#' @examples
+#' d <- data.frame(a = c("yes", "no", NA), human = c("Yes", "Yes", "No"))
+#' scores <- llm_agreement(d, cols = "a", reference = "human")
+#' scores$reference
+#' scores$confusion$a
 #' @references Krippendorff, K. (2019). Content Analysis: An Introduction to
-#'   Its Methodology (4th ed.), chapter 12. The alpha implemented here is the
-#'   nominal-data form with missing values allowed.
+#'   Its Methodology (4th ed.), chapter 12.
 #' @seealso [llm_replicate()]
 #' @export
 llm_agreement <- function(.data, cols = NULL, prefix = NULL, normalize = TRUE,
                           metric = c("nominal", "ordinal", "interval"),
-                          levels = NULL) {
+                          levels = NULL, reference = NULL) {
   stopifnot(is.data.frame(.data))
   metric <- match.arg(metric)
   if (is.null(cols)) {
     if (is.null(prefix)) stop("Supply `cols` or `prefix`.", call. = FALSE)
     cols <- grep(paste0("^", prefix, "_[0-9]+$"), names(.data), value = TRUE)
   }
-  if (length(cols) < 2L) {
+  if (!length(cols) || (length(cols) < 2L && is.null(reference))) {
     stop("Need at least two replicate columns; found: ",
          paste(cols, collapse = ", "), call. = FALSE)
   }
@@ -179,59 +196,143 @@ llm_agreement <- function(.data, cols = NULL, prefix = NULL, normalize = TRUE,
   n_units <- nrow(m)
   k <- ncol(m)
 
-  by_row <- lapply(seq_len(n_units), function(u) {
-    v <- m[u, ]
-    v <- v[!is.na(v)]
-    if (!length(v)) {
-      return(tibble::tibble(majority = NA_character_, share = NA_real_,
-                            n_distinct = 0L, unanimous = NA, tie = NA,
-                            n_missing = k))
-    }
-    tab <- sort(table(v), decreasing = TRUE)
-    tie <- length(tab) > 1L && tab[[1]] == tab[[2]]
-    tibble::tibble(
-      majority   = if (tie) NA_character_ else names(tab)[[1]],
-      share      = as.numeric(tab[[1]]) / length(v),
-      n_distinct = length(tab),
-      unanimous  = length(tab) == 1L && length(v) >= 2L,
-      tie        = tie,
-      n_missing  = k - length(v)
-    )
-  })
-  by_row <- dplyr::bind_rows(by_row)
-
-  # mean pairwise agreement over units with at least two non-missing codes
-  pair_agree <- vapply(seq_len(n_units), function(u) {
-    v <- m[u, ]; v <- v[!is.na(v)]
-    nu <- length(v)
-    if (nu < 2L) return(NA_real_)
-    tab <- table(v)
-    sum(tab * (tab - 1)) / (nu * (nu - 1))
-  }, numeric(1))
-
-  alpha <- if (identical(metric, "nominal")) {
-    .krippendorff_alpha_nominal(m)            # unchanged path
-  } else {
-    .krippendorff_alpha(m, metric = metric, levels = level_order)
+  votes <- lapply(seq_len(n_units), function(i) .llm_votes(m[i, ]))
+  by_row <- dplyr::bind_rows(votes)
+  pair_agree <- by_row[["pairwise"]]
+  if (n_units) by_row$pairwise <- NULL
+  if (!n_units && !is.null(reference)) {
+    by_row <- tibble::tibble(majority = character(), share = numeric(),
+                             n_distinct = integer(), unanimous = logical(),
+                             tie = logical(), n_missing = integer())
   }
 
-  mean_pairwise <- if (any(!is.na(pair_agree))) {
-    mean(pair_agree, na.rm = TRUE)
-  } else {
-    NA_real_
-  }
+  alpha <- .krippendorff_alpha(m, metric, level_order)
+  mean_pairwise <- if (any(!is.na(pair_agree))) mean(pair_agree, na.rm = TRUE) else NA_real_
 
   summary <- tibble::tibble(
     n_units = n_units,
     n_replicates = k,
     mean_pairwise_agreement = mean_pairwise,
     krippendorff_alpha = alpha,
-    n_unanimous = sum(by_row$unanimous %in% TRUE),
-    n_ties = sum(by_row$tie %in% TRUE)
+    n_unanimous = sum(by_row[["unanimous"]] %in% TRUE),
+    n_ties = sum(by_row[["tie"]] %in% TRUE)
   )
 
-  structure(list(by_row = by_row, summary = summary, metric = metric),
-            class = "llmr_agreement")
+  result <- list(by_row = by_row, summary = summary, metric = metric)
+  if (!is.null(reference)) {
+    scores <- .llm_reference_scores(.data, selected, cols, m, reference, levels, metric, level_order)
+    result <- c(result, scores)
+  }
+  structure(result, class = "llmr_agreement")
+}
+
+# Missing codes do not vote. Two or more votes are needed for agreement.
+.llm_votes <- function(x) {
+  tab <- table(x)
+  n <- sum(tab)
+  top <- if (n) max(tab)
+  tie <- if (n) sum(tab == top) > 1L else NA
+  list(majority = if (n && !tie) names(tab)[which.max(tab)] else NA_character_,
+       share = if (n) top / n else NA_real_,
+       n_distinct = length(tab),
+       unanimous = if (n) length(tab) == 1L && n >= 2L else NA,
+       tie = tie, n_missing = length(x) - n,
+       pairwise = if (n >= 2L) sum(tab * (tab - 1)) / (n * (n - 1)) else NA_real_)
+}
+
+.llm_reference_scores <- function(.data, selected, cols, m, reference, levels, metric, level_order) {
+  if (!is.character(reference) || length(reference) != 1L ||
+      !reference %in% names(.data) || reference %in% cols) {
+    stop("Name one reference column separate from the model columns.", call. = FALSE)
+  }
+
+  # Keep unused categories. Numeric outputs carry their scale in the run.
+  runs <- attr(.data, "llmr_run", exact = TRUE)
+  labels <- levels
+  if (is.null(labels)) {
+    declared <- lapply(cols, function(nm) {
+      if (is.factor(.data[[nm]])) return(base::levels(.data[[nm]]))
+      run <- runs[[nm]] %||% runs[[sub("_[0-9]+$", "", nm)]]
+      run$labels
+    })
+    labels <- unique(unlist(declared, use.names = FALSE))
+    if (!length(labels)) {
+      observed <- unique(as.vector(m))
+      observed <- observed[!is.na(observed)]
+      labels <- if (all(vapply(selected, is.numeric, NA))) {
+        unique(unlist(selected, use.names = FALSE))
+      } else observed[!duplicated(.llm_label_key(observed))]
+      labels <- labels[!is.na(labels)]
+    }
+  }
+  if (!length(labels)) {
+    stop("Supply `levels` to specify the label set when all model codes are missing.",
+         call. = FALSE)
+  }
+  keys <- .llm_label_keys(labels)
+  code <- function(x) as.character(.llm_match_labels(x, labels, keys))
+  human <- .data[[reference]]
+  keep <- !is.na(human)
+  truth <- code(human[keep])
+  if (anyNA(truth)) {
+    unknown <- unique(as.character(human[keep])[is.na(truth)])
+    stop("Reference values outside the label set: ", paste(unknown, collapse = ", "),
+         ". Supply all allowed labels in `levels`.", call. = FALSE)
+  }
+
+  # The reference never votes. A tie has no prediction.
+  predictions <- lapply(selected, function(x) code(x[keep]))
+  if (ncol(selected) >= 3L) {
+    name <- tail(make.unique(c(names(predictions), "majority")), 1L)
+    predictions[[name]] <- vapply(seq_along(truth), function(i) {
+      .llm_votes(vapply(predictions, `[[`, "", i))$majority
+    }, "")
+  }
+  categories <- as.character(labels)
+  n <- length(truth)
+  interval <- function(correct, total) {
+    if (!total) return(c(NA_real_, NA_real_))
+    as.numeric(stats::binom.test(correct, total)$conf.int)
+  }
+  accuracy <- per_label <- confusion <- list()
+  for (nm in names(predictions)) {
+    pred <- predictions[[nm]]
+    resolved <- !is.na(pred)
+    nr <- sum(resolved)
+    correct <- sum(pred[resolved] == truth[resolved])
+    ci <- interval(correct, n)
+    ci_resolved <- interval(correct, nr)
+    pair <- cbind(pred, truth)[resolved, , drop = FALSE]
+    # With only one observed category the reference comparison is uninformative.
+    a <- if (length(unique(as.vector(pair))) < 2L) NA_real_
+         else .krippendorff_alpha(pair, metric, if (!is.null(level_order)) categories)
+    accuracy[[nm]] <- tibble::tibble(
+      column = nm, n_compared = n, n_missing_reference = sum(!keep),
+      n_unresolved = n - nr, n_resolved = nr, n_correct = correct,
+      accuracy = if (n) correct / n else NA_real_,
+      conf_low = ci[1], conf_high = ci[2],
+      accuracy_resolved = if (nr) correct / nr else NA_real_,
+      conf_low_resolved = ci_resolved[1], conf_high_resolved = ci_resolved[2],
+      krippendorff_alpha = a
+    )
+
+    tab <- table(reference = factor(truth, levels = categories),
+                 prediction = addNA(factor(pred, levels = categories)))
+    confusion[[nm]] <- tab
+    counts <- tab[, seq_along(categories), drop = FALSE]
+    tp <- unname(diag(counts))
+    predicted <- unname(colSums(counts))
+    actual <- unname(rowSums(tab))
+    per_label[[nm]] <- tibble::tibble(
+      column = nm, label = categories, true_positive = tp,
+      n_predicted = predicted, n_reference = actual,
+      precision = ifelse(predicted > 0, tp / predicted, NA_real_),
+      recall = ifelse(actual > 0, tp / actual, NA_real_),
+      f1 = ifelse(predicted > 0 & actual > 0, 2 * tp / (predicted + actual), NA_real_)
+    )
+  }
+  list(reference = dplyr::bind_rows(accuracy), by_label = dplyr::bind_rows(per_label),
+       confusion = confusion)
 }
 
 #' @export
@@ -244,58 +345,12 @@ print.llmr_agreement <- function(x, ...) {
               x$metric %||% "nominal", s$krippendorff_alpha))
   cat(sprintf("Unanimous units: %d | Tied units: %d\n", s$n_unanimous, s$n_ties))
   cat("Per-unit detail in $by_row\n")
+  if (!is.null(x$reference)) print(x$reference)
   invisible(x)
 }
 
-# Krippendorff's alpha for nominal data with missing values.
-# m: units x coders character matrix. Units with fewer than two non-missing
-# codes are excluded (they carry no agreement information).
-#' @keywords internal
-#' @noRd
-.krippendorff_alpha_nominal <- function(m) {
-  keep <- rowSums(!is.na(m)) >= 2L
-  m <- m[keep, , drop = FALSE]
-  if (!nrow(m)) return(NA_real_)
-
-  vals <- sort(unique(stats::na.omit(as.vector(m))))
-  if (length(vals) < 2L) {
-    # a single category everywhere: no disagreement is observable; by
-    # convention alpha is 1 (perfect, though uninformative, agreement)
-    return(1)
-  }
-
-  # n_uk: counts of category k within unit u; n_u: codes per unit
-  n_uk <- vapply(vals, function(v) rowSums(m == v, na.rm = TRUE),
-                 numeric(nrow(m)))
-  if (is.null(dim(n_uk))) n_uk <- matrix(n_uk, nrow = 1L)
-  n_u <- rowSums(n_uk)
-  n_total <- sum(n_u)
-
-  # observed disagreement
-  Do <- sum(vapply(seq_len(nrow(n_uk)), function(u) {
-    sum(n_uk[u, ] * (n_u[u] - n_uk[u, ])) / (n_u[u] - 1)
-  }, numeric(1))) / n_total
-
-  # expected disagreement
-  n_k <- colSums(n_uk)
-  De <- sum(n_k * (n_total - n_k)) / (n_total * (n_total - 1))
-
-  if (De == 0) return(1)
-  1 - Do / De
-}
-
-# Krippendorff's alpha for ordinal or interval data with missing values, via the
-# coincidence matrix and a squared difference function delta^2(c, k):
-#   interval: (value_c - value_k)^2 over numeric category values.
-#   ordinal : (cumulative rank distance)^2 using the marginal counts, the
-#             standard ordinal metric (g_cumulative includes half each endpoint).
-# m: units x coders character matrix; category labels must coerce to numeric for
-# the interval metric (ordinal uses the sorted label order, values optional).
-#' @keywords internal
-#' @noRd
-.krippendorff_alpha <- function(m, metric = c("ordinal", "interval"),
-                                levels = NULL) {
-  metric <- match.arg(metric)
+# Only units with a pair of codes contribute to Krippendorff's alpha.
+.krippendorff_alpha <- function(m, metric, levels = NULL) {
   keep <- rowSums(!is.na(m)) >= 2L
   m <- m[keep, , drop = FALSE]
   if (!nrow(m)) return(NA_real_)
@@ -305,7 +360,9 @@ print.llmr_agreement <- function(x, ...) {
 
   # Order matters for ordinal/interval. Numeric labels use their values;
   # explicit categorical levels use equally spaced ranks.
-  if (!is.null(levels)) {
+  if (metric == "nominal") {
+    vals <- sort(uniq)
+  } else if (!is.null(levels)) {
     vals <- levels[levels %in% uniq]
     num_vals <- seq_along(vals)
   } else {
@@ -314,32 +371,28 @@ print.llmr_agreement <- function(x, ...) {
     num_vals <- sort(num_vals)
   }
 
-  # per-unit category counts
   n_uk <- vapply(vals, function(v) rowSums(m == v, na.rm = TRUE), numeric(nrow(m)))
   if (is.null(dim(n_uk))) n_uk <- matrix(n_uk, nrow = 1L)
   n_u <- rowSums(n_uk)
   n_total <- sum(n_u)
-  n_k <- colSums(n_uk)                      # overall counts per category
-  V <- length(vals)
-
-  # squared difference matrix delta2[c, k]
-  delta2 <- matrix(0, V, V)
-  if (metric == "interval") {
-    for (c in seq_len(V)) for (k in seq_len(V))
-      delta2[c, k] <- (num_vals[c] - num_vals[k])^2
-  } else {
-    # ordinal: delta(c,k) = ( sum_{g=c..k} n_g  -  (n_c + n_k)/2 )^2, c <= k
-    for (c in seq_len(V)) for (k in seq_len(V)) {
-      lo <- min(c, k); hi <- max(c, k)
-      g <- sum(n_k[lo:hi]) - (n_k[c] + n_k[k]) / 2
-      delta2[c, k] <- g^2
-    }
+  n_k <- colSums(n_uk)
+  if (metric == "nominal") {
+    # Count unlike pairs directly, avoiding a square matrix of categories.
+    Do <- sum(vapply(seq_len(nrow(n_uk)), function(u) {
+      sum(n_uk[u, ] * (n_u[u] - n_uk[u, ])) / (n_u[u] - 1)
+    }, numeric(1))) / n_total
+    De <- sum(n_k * (n_total - n_k)) / (n_total * (n_total - 1))
+    if (De == 0) return(1)
+    return(1 - Do / De)
   }
 
+  # Ordinal distances count all codes between the two category midpoints.
+  points <- if (metric == "ordinal") cumsum(n_k) - n_k / 2 else num_vals
+  delta2 <- outer(points, points, "-")^2
+  V <- length(vals)
   # observed coincidence within units: o[c,k] = sum_u (pairs of c,k in u)/(n_u-1)
   o <- matrix(0, V, V)
   for (u in seq_len(nrow(n_uk))) {
-    if (n_u[u] < 2L) next
     cu <- n_uk[u, ]
     pair <- outer(cu, cu)                   # n_uc * n_uk
     diag(pair) <- cu * (cu - 1)             # ordered same-category pairs

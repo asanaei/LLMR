@@ -22,9 +22,9 @@ llm_judge(
 \item{.config}{The judge \link{llm_config}.}
 
 \item{prompt}{Evaluation prompt template. Use \code{{.target}} to reference the
-target column value (other data columns are also available). A prompt
-that references neither \code{{.target}} nor the target column draws a warning,
-since the judge would not see the text it evaluates.}
+target column value (other data columns are also available). The function
+warns if the prompt references neither \code{{.target}} nor the target column,
+because the judge would not see the text it evaluates.}
 
 \item{.tags}{Tags to extract from the judge response. Defaults to
 \code{c("reasoning", "score")}.}
@@ -38,9 +38,9 @@ Default \code{"judge_res"}.}
 \code{.data} with judge output columns appended.
 }
 \description{
-Evaluates outputs in a target column against a custom prompt using
-\code{\link[=llm_mutate_tags]{llm_mutate_tags()}} for clean tag-based extraction. The target column value
-is available in the prompt template as \code{{.target}}.
+Evaluates output in a target column against a prompt using
+\code{\link[=llm_mutate_tags]{llm_mutate_tags()}} to extract tags. The target column value is available
+in the prompt template as \code{{.target}}.
 }
 \examples{
 \dontrun{

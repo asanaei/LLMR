@@ -16,17 +16,18 @@ llm_local_install(
 )
 }
 \arguments{
-\item{model}{A model name from \code{\link[=llm_local_models]{llm_local_models()}}, or a specification
-from \code{\link[=llm_local_model]{llm_local_model()}} for another GGUF file on Hugging Face. \code{NULL}
-installs only the server.}
+\item{model}{A name from \code{\link[=llm_local_models]{llm_local_models()}}, a Hugging Face address,
+or a specification from \code{\link[=llm_local_model]{llm_local_model()}}. \code{NULL} installs only the server.}
 
-\item{accept_license}{\code{TRUE} to agree to the licenses of the downloaded
-files without being asked, as a non-interactive session requires.}
+\item{accept_license}{\code{TRUE} accepts the licenses without a question.
+Scripts must set this to download files.}
 
-\item{device}{\code{"auto"} (Metal on Apple silicon, otherwise CPU), \code{"cpu"}, or
-\code{"vulkan"} (Linux and Windows).}
+\item{device}{\code{"auto"} installs the Vulkan build on Linux and Windows.
+\code{"vulkan"} selects the same build there. \code{"cpu"} selects the smaller
+processor build. macOS has one build per architecture and supports
+Metal on Apple silicon. \code{"cpu"} tests only the processor.}
 
-\item{dir}{Directory for the files; see \code{\link[=llm_local_dir]{llm_local_dir()}}.}
+\item{dir}{Directory for the files. See \code{\link[=llm_local_dir]{llm_local_dir()}}.}
 
 \item{verify}{If \code{TRUE}, recompute the sha256 of files already installed.}
 
@@ -37,36 +38,97 @@ files without being asked, as a non-interactive session requires.}
 \item{timeout}{Seconds allowed for each download.}
 }
 \value{
-The model name, invisibly.
+The model name invisibly, or \code{NULL} for the server alone.
 }
 \description{
-Downloads what a local model needs and records it, so that
-\code{llm_config("llamacpp", model)} works offline from then on: the llama.cpp
-server program for this computer's platform (from the official llama.cpp
-releases on GitHub) and the model's GGUF file (from Hugging Face). Each file
-is pinned to an exact version and checked against its sha256 after download;
-a file that fails the check is deleted. Before downloading, the function
-lists every file with its size, source, and license, and asks for
-agreement; in a non-interactive session \code{accept_license = TRUE} gives that
-agreement. Files already present are not downloaded again, so a second call
-makes no network request. Nothing is downloaded at any other time.
+Run \code{llm_local_install()} at the R console to choose a model. Generation
+models write text. Embedding models turn text into vectors you can compare.
+A base model continues text and may give poor answers in a conversation.
+For a first chat, try \code{"gemma-3-270m"} (292 MB). For English embeddings,
+try \code{"mxbai-embed-xsmall"} (31 MB). \code{\link[=llm_local_models]{llm_local_models()}} lists all
+fifteen choices and their sizes. A script that omits \code{model} installs
+\code{"qwen3-0.6b"} (639 MB).
 }
 \details{
-The server runs on this computer, listens only on \verb{127.0.0.1}, and requires
-a key generated for each session. It starts on the first call that needs
-it and stops when R exits (see \code{\link[=llm_local_start]{llm_local_start()}}). On macOS with Apple
-silicon it uses the GPU through Metal; elsewhere it uses the CPU, or a GPU
-through Vulkan with \code{device = "vulkan"} on Linux and Windows.
+The server adds about 13 to 39 MB to the download, depending on the
+system. \code{\link[=llm_local_dir]{llm_local_dir()}} gives the destination, normally R's cache
+folder for LLMR. Use \code{llm_local_uninstall("gemma-3-270m")} to remove
+one model. Use \code{llm_local_uninstall(all = TRUE)} to remove every model
+along with the server and logs.
+
+LLMR lists each download with its size, source and license. It downloads
+files only with your agreement. It checks the size and SHA-256 checksum
+of each file and records the exact version. You can use the model offline.
+LLMR keeps using an installed server until an installation calls for a
+different build.
+
+A call that needs a missing model or server offers the same downloads
+at the console. Scripts and workers stop with the command to run first.
+The same applies in a knitted document or Shiny app. \code{\link[=call_llm_par]{call_llm_par()}}
+checks in the main R session before sending work to workers.
+
+LLMR tries the model on the processor and, when available, the first
+graphics device that llama.cpp lists. LLMR chooses once at installation.
+It uses the graphics device unless the processor is at least 20 percent
+faster, the answers disagree or the graphics device fails. If the trial
+stops early, the next installation or start retries it. Run
+\code{\link[=llm_local_status]{llm_local_status()}} to see the choice. Set \code{device = "cpu"} or
+\code{device = "gpu"} in \code{\link[=llm_local_start]{llm_local_start()}} to change it.
 }
+\section{Installing a model that is not on the list}{
+
+\href{https://huggingface.co/models}{Hugging Face} hosts models. A repository
+is a page with the model's description and files. LLMR needs a GGUF
+file because llama.cpp reads the weights and settings in that format.
+
+Type the model name into the search box and select the GGUF filter.
+Look for a repository ending in \code{-GGUF} on the maker's page. Use a file
+from the maker when possible. The llama.cpp project also publishes
+conversions under \code{ggml-org}. Choose a public file that needs no account.
+
+Choose Other at the console and paste one of these addresses without
+quotes. On the \href{https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1}{model page},
+the heading gives the account and repository names. Open Files and
+versions, then open the gguf folder. Copy the file's page address
+or its download link.
+
+\preformatted{
+mixedbread-ai/mxbai-embed-xsmall-v1
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/tree/main
+mixedbread-ai/mxbai-embed-xsmall-v1:Q8_0
+mixedbread-ai/mxbai-embed-xsmall-v1/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/blob/main/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+https://huggingface.co/mixedbread-ai/mxbai-embed-xsmall-v1/resolve/main/gguf/mxbai-embed-xsmall-v1-q8_0.gguf
+}
+
+The suffix \verb{:Q8_0} selects a format. The file path includes any
+folders inside the repository. LLMR first looks for an installed
+match. Use the model name if several installed files match. For
+several matches online, choose a file from the menu. In a script
+LLMR stops and lists the commands for individual files. Choose a
+single model file on the main branch. LLMR skips split files and
+\code{mmproj} files.
+
+The number after Q gives the approximate bits per weight. A \code{Q4_K_M}
+file is smaller than a \code{Q8_0} file of the same model and may lose some
+accuracy. Allow at least the file size in free memory, plus room for
+the server and the text it processes. Shorten \code{ctx} or reduce \code{parallel}
+in \code{\link[=llm_local_start]{llm_local_start()}} if memory is tight.
+
+Use \code{\link[=llm_local_model]{llm_local_model()}} to set a name or context length, supply task
+prefixes, or specify \code{kind} when the repository leaves it unclear.
+}
+
 \examples{
 \dontrun{
-llm_local_install("qwen3-0.6b")
-cfg <- llm_config("llamacpp", "qwen3-0.6b", temperature = 0)
+llm_local_install("gemma-3-270m")
+cfg <- llm_config("llamacpp", "gemma-3-270m", temperature = 0)
 call_llm(cfg, "What is the capital of France? One word.")
 
-llm_local_install("bge-m3")
-X <- get_batched_embeddings(c("budget", "\u0628\u0648\u062f\u062c\u0647"),
-                            llm_config("llamacpp", "bge-m3"))
+name <- llm_local_install("mixedbread-ai/mxbai-embed-xsmall-v1:Q8_0")
+get_batched_embeddings(c("A rainy day", "It is raining"),
+                       llm_config("llamacpp", name))
 }
 }
 \seealso{

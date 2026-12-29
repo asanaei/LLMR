@@ -1,41 +1,41 @@
-# LLMR_response.R ============================================================
-# Constructor + helpers + S3 for a proper response object for generative calls
+# Read provider replies and expose text, finish reasons and token counts.
 
 #' LLMR Response Object
 #'
-#' A lightweight S3 container for **generative** model calls. It standardizes
-#' finish reasons and token usage across providers and keeps the raw response
-#' for advanced users.
+#' [call_llm()] returns an `llmr_response` for a chat request.
 #'
 #' ## Fields
-#' - `text`: character scalar. Assistant reply.
-#' - `provider`: character. Provider id (e.g., `"openai"`, `"gemini"`).
-#' - `model`: character. Model id as requested in the config.
-#' - `model_version`: character. The model identifier the server reports having
-#'   served (e.g., a dated snapshot). Useful for reproducibility records; `NA`
-#'   when the provider does not echo it.
-#' - `finish_reason`: one of `"stop"`, `"length"`, `"filter"`, `"tool"`, `"other"`.
-#' - `usage`: list with integers `sent`, `rec`, `total`, `reasoning`, and
-#'   `cached` (tokens read from the provider's prompt cache; `NA` when not
-#'   reported).
-#' - `thinking`: character. Reasoning text when the provider returns it
-#'   separately (e.g., Anthropic thinking blocks, Gemini thought parts,
-#'   DeepSeek `reasoning_content`); `NA` otherwise.
-#' - `response_id`: provider's response identifier if present.
-#' - `duration_s`: numeric seconds from request to parse.
-#' - `raw`: parsed provider JSON (list).
-#' - `raw_json`: raw JSON string.
-#' - `messages`, `tool_history`, `tool_loop`: tool-loop provenance present on
-#'   responses returned by [call_llm_tools()]; respectively, the full
-#'   conversation, executed-call table, and aggregate loop usage.
+#' - `text` holds the answer or `NA` if no text was available.
+#' - `provider` and `model` identify the service and model you requested.
+#' - `model_version` gives the model ID the server returned. LLMR falls
+#'   back to the server fingerprint if available, then to `NA`.
+#' - Replies from a local server that LLMR starts record the model file hash
+#'   in `model_sha256` and the llama.cpp build in `runtime_build`. The
+#'   `device` field identifies the processor or GPU. See [llm_local_start()].
+#' - `finish_reason` is `"stop"`, `"length"`, `"filter"`, `"tool"` or
+#'   `"other"` on a completed call.
+#' - `usage` lists `sent`, `rec`, `total`, `reasoning` and `cached` token
+#'   counts. A missing count is `NA`.
+#' - `thinking` holds reasoning text when the provider returns it
+#'   separately and LLMR recognizes it. Otherwise it is `NA`.
+#' - `response_id` holds the provider's reply ID when available.
+#' - `duration_s` gives elapsed seconds until the reply arrives.
+#' - `ts` records when the reply arrived as a POSIXct time.
+#' - `reused` is `TRUE` on replies read from a log and absent on live
+#'   replies. Use `isTRUE(x$reused)`. Reused replies keep the original
+#'   time and token counts. See [llm_log_enable()].
+#' - `adjustments` lists request changes in a tibble. Each row gives the
+#'   parameter (`param`), the `action` (dropped, added, renamed, or routed),
+#'   the `declared` and `sent` values, and the `reason`. For a rename, `sent`
+#'   gives the field name. A request sent as declared has zero rows.
+#'   The field is `NULL` if LLMR did not track request changes, for example
+#'   when a provider method is called directly instead of through [call_llm()].
+#' - `raw` holds the parsed reply and `raw_json` the original JSON.
+#'   A stream may keep only the last event and set `raw_json` to `NA`.
+#' - [call_llm_tools()] adds `messages`, `tool_history` and `tool_loop`.
 #'
-#' ## Printing
-#' `print()` shows the text, then a compact status line with model, finish reason,
-#' token counts, and a terse hint if truncated or filtered.
-#'
-#' ## Coercion
-#' `as.character()` extracts `text` so the object remains drop-in for code that
-#' expects a character return.
+#' `print()` shows the text and a status line with the requested model,
+#' finish reason, token counts and seconds. `as.character()` extracts `text`.
 #'
 #' @section See also:
 #' [call_llm()], [call_llm_robust()], [llm_chat_session()],
@@ -51,7 +51,7 @@
 #'     provider = "openai",
 #'     model = "demo",
 #'     finish_reason = "stop",
-#'     usage = list(sent = 12L, rec = 5L, total = 17L, reasoning = NA_integer_),
+#'     usage = list(sent = 12L, rec = 5L, total = 17L, reasoning = NA_integer_, cached = NA_integer_),
 #'     response_id = "resp_123",
 #'     duration_s = 0.012,
 #'     raw = list(choices = list(list(message = list(content = "Hello!")))),
@@ -65,13 +65,6 @@
 #' print(r)
 NULL
 
-
-# ---------------------------------------------------------------------------
-# Constructor (kept internal; created by perform_request())
-# ---------------------------------------------------------------------------
-
-#' @keywords internal
-#' @noRd
 new_llmr_response <- function(text,
                               provider = NA_character_,
                               model = NA_character_,
@@ -86,7 +79,9 @@ new_llmr_response <- function(text,
                               raw = NULL,
                               raw_json = NULL,
                               model_version = NA_character_,
-                              thinking = NA_character_) {
+                              thinking = NA_character_,
+                              adjustments = .llmr_adjustments(),
+                              ts = Sys.time()) {
   structure(
     list(
       text          = as.character(text %||% NA_character_),
@@ -99,15 +94,13 @@ new_llmr_response <- function(text,
       response_id   = response_id,
       duration_s    = duration_s,
       raw           = raw,
-      raw_json      = raw_json
+      raw_json      = raw_json,
+      adjustments   = adjustments,
+      ts            = ts
     ),
     class = "llmr_response"
   )
 }
-
-# ---------------------------------------------------------------------------
-# Public helpers
-# ---------------------------------------------------------------------------
 
 #' Get finish reason
 #'
@@ -138,10 +131,10 @@ finish_reason <- function(x) {
 #'
 #'   Providers count reasoning differently. OpenAI-compatible providers include
 #'   reasoning tokens in `rec` (their `completion_tokens`). Gemini's `rec` is
-#'   the visible output only (`candidatesTokenCount`, zero when Gemini omits
-#'   it), while its `total` (`totalTokenCount`) includes the thoughts; for
-#'   Gemini, `sent` also includes tool-use prompt tokens. Where a provider
-#'   reports them separately, `reasoning` holds the reasoning or thought tokens.
+#'   the visible output only (`candidatesTokenCount`). LLMR counts an omitted
+#'   output as zero when Gemini reports the input and total. Gemini's total
+#'   includes thinking. Its input includes tool tokens. `reasoning` holds
+#'   reasoning or thought tokens when the provider reports them separately.
 #'
 #'   `cached` counts prompt tokens the provider read from its cache (cheaper
 #'   than fresh input tokens); it is `NA` for providers that do not report
@@ -163,7 +156,7 @@ tokens <- function(x) {
 
 #' Did the response hit a length cap?
 #'
-#' Convenience check for truncation due to token limits.
+#' Checks whether a token limit truncated the response.
 #'
 #' @param x An \code{llmr_response} object.
 #' @return \code{TRUE} if truncated, otherwise \code{FALSE}.
@@ -175,10 +168,6 @@ tokens <- function(x) {
 #' @rdname llmr_response
 #' @export
 is_truncated <- function(x) identical(finish_reason(x), "length")
-
-# ---------------------------------------------------------------------------
-# S3 methods
-# ---------------------------------------------------------------------------
 
 #' @rdname llmr_response
 #' @param ... Ignored.
@@ -192,13 +181,10 @@ print.llmr_response <- function(x, ...) {
   txt <- x$text %||% ""
   cat(txt, "\n", sep = "")
 
-  # Minimal, actionable status line
   u  <- x$usage
   fr <- x$finish_reason %||% "other"
   if (length(fr) != 1L || is.na(fr)) fr <- "other"
-  # The trailing unnamed "" is the default: without it, a non-standard finish
-  # reason makes switch() return NULL, sprintf() collapse to character(0), and
-  # the whole status line silently vanish.
+  # The default keeps an unknown finish reason from suppressing the status line.
   hint <- switch(fr,
                  length = "Hit token limit; raise max_tokens.",
                  filter = "Content filtered; adjust prompt/safety.",
@@ -213,38 +199,173 @@ print.llmr_response <- function(x, ...) {
   invisible(x)
 }
 
-# ---------------------------------------------------------------------------
-# Internal: canonicalization from provider JSON
-# ---------------------------------------------------------------------------
+# A gateway can attach data to a chat reply. The request determines its kind.
+.llmr_parse_response <- function(raw_json, provider = NULL, model = NULL,
+                                 response_modifier = NULL, verbose = FALSE,
+                                 duration_s = NA_real_, adjustments = NULL,
+                                 ts = as.POSIXct(NA), schema_tool = NULL,
+                                 embedding = FALSE) {
+  content <- jsonlite::parse_json(raw_json, simplifyVector = FALSE)
+  if (!embedding && grepl('"tool_use"|"functionCall"|"tool_calls"|"function_call"', raw_json))
+    content <- .llmr_keep_numbers(raw_json, content)
+  if (is.function(response_modifier)) content <- response_modifier(content)
+  if (verbose) {
+    cat("Full API Response:\n")
+    print(content)
+  }
+  if (embedding) return(content)
 
-#' Map provider finish signals to standard labels
-#' @keywords internal
-#' @noRd
+  txt <- extract_text(content, schema_tool)
+  fr  <- .std_finish_reason(content)
+  out <- new_llmr_response(
+    text         = txt %||% NA_character_,
+    provider     = provider %||% NA_character_,
+    model        = model %||% NA_character_,
+    finish_reason= fr,
+    usage        = .llmr_usage(content),
+    response_id  = .response_id_from(content),
+    duration_s   = duration_s,
+    raw          = content,
+    raw_json     = raw_json,
+    model_version = .model_version_from(content),
+    thinking     = .thinking_from(content),
+    adjustments  = adjustments,
+    ts           = ts
+  )
+
+  attr(out, "full_response") <- content
+  attr(out, "raw_json")      <- raw_json
+
+  out
+}
+
+# Each format has its own reply text. Finish signals and usage can occur
+# under several formats, including replies from compatible gateways.
+extract_text <- function(content, schema_tool = NULL) {
+  if (identical(content[["object"]], "response") && is.list(content[["output"]])) {
+    return(.llmr_parse_responses(content))
+  }
+  if (!is.null(content[["choices"]])) return(.llmr_parse_chat(content))
+  if (!is.null(content[["content"]])) return(.llmr_parse_anthropic(content, schema_tool))
+  if (!is.null(content[["candidates"]])) return(.llmr_parse_gemini(content))
+  NA_character_
+}
+
+.llmr_parse_responses <- function(content) {
+  out_texts <- c()
+  for (item in content[["output"]]) {
+    type <- item[["type"]]
+    if (identical(type, "message") && is.list(item[["content"]])) {
+      for (block in item[["content"]]) {
+        if (isTRUE(block[["type"]] %in% c("output_text", "text")))
+          out_texts <- c(out_texts, block[["text"]])
+      }
+    } else if (isTRUE(type %in% c("output_text", "text"))) {
+      out_texts <- c(out_texts, item[["text"]])
+    } else if (is.character(item[["output_text"]])) {
+      out_texts <- c(out_texts, item[["output_text"]])
+    } else if (is.character(item[["text"]])) {
+      out_texts <- c(out_texts, item[["text"]])
+    }
+  }
+  if (length(out_texts) > 0) return(paste(out_texts, collapse = "\n"))
+  return(NA_character_)
+}
+
+# A tool argument can also be named text. Read only the visible text
+# directly on a block, without searching its children.
+.llmr_block_text <- function(blocks) {
+  if (!length(blocks)) return(NA_character_)
+  text <- vapply(blocks, function(b) {
+    if (!is.list(b)) stop("Expected a message content block.", call. = FALSE)
+    if (isTRUE(b[["thought"]])) return("")
+    if (!is.null(b[["type"]]) && !b[["type"]] %in% c("text", "output_text")) return("")
+    value <- b[["text"]]
+    if (is.character(value) && length(value) == 1L && !is.na(value)) value else ""
+  }, "")
+  text <- text[nzchar(text)]
+  if (length(text)) paste(text, collapse = "\n") else NA_character_
+}
+
+.llmr_parse_chat <- function(content) {
+  if (length(content[["choices"]]) == 0) return(NA_character_)
+  ch <- content[["choices"]][[1]]
+  if (!is.list(ch)) stop("Expected an object in choices.", call. = FALSE)
+  message <- ch[["message"]]
+  answer <- message[["content"]]
+  if (is.list(answer)) answer <- .llmr_block_text(answer)
+  if (length(answer) && !is.na(answer[1L])) return(answer)
+  # A refusal can be the only visible text.
+  refusal <- message[["refusal"]]
+  if (is.character(refusal) && nzchar(refusal[1])) return(refusal[1])
+  ch[["text"]] %||% NA_character_
+}
+
+.llmr_parse_anthropic <- function(content, schema_tool = NULL) {
+  cc <- content[["content"]]
+  if (!is.null(schema_tool)) for (block in cc) {
+    if (identical(block[["type"]], "tool_use") && identical(block[["name"]], schema_tool) &&
+        !is.null(block[["input"]])) {
+      if (is.character(block[["input"]])) return(block[["input"]])
+      return(jsonlite::toJSON(block[["input"]], auto_unbox = TRUE, null = "null", digits = NA))
+    }
+  }
+  .llmr_block_text(cc)
+}
+
+.llmr_parse_gemini <- function(content) {
+  if (length(content[["candidates"]]) == 0) return(NA_character_)
+  cand <- content[["candidates"]][[1]]
+  if (!is.list(cand)) stop("Expected an object in candidates.", call. = FALSE)
+  body <- cand[["content"]]
+  if (is.character(body)) {
+    out <- paste(body[nzchar(body)], collapse = "\n")
+    return(if (nzchar(out)) out else NA_character_)
+  }
+  # Some gateways wrap the content object in a one-element array.
+  if (is.list(body) && is.null(names(body)) && length(body)) body <- body[[1L]]
+  if (is.list(body)) return(.llmr_block_text(body[["parts"]]))
+  if (is.character(cand[["text"]]) && nzchar(cand[["text"]])) return(cand[["text"]])
+  NA_character_
+}
+
 .std_finish_reason <- function(content) {
   fr <- NULL
-  if (!is.null(content$choices) && length(content$choices) >= 1) {
+  if (length(content[["choices"]])) {
     # An OpenAI-style refusal is a content filter in standardized terms even
     # though the provider labels the finish "stop".
-    ref <- content$choices[[1]]$message$refusal
+    choice <- content[["choices"]][[1]]
+    ref <- choice[["message"]][["refusal"]]
     if (!is.null(ref) && is.character(ref) && nzchar(ref[1])) return("filter")
-    fr <- content$choices[[1]]$finish_reason %||% content$choices[[1]]$finishReason
+    fr <- choice[["finish_reason"]] %||% choice[["finishReason"]]
   }
 
-  # OpenAI Responses API (detect via object type)
-  if (is.null(fr) && identical(content$object, "response")) {
-    if (!is.null(content$output) && length(content$output) >= 1) {
-      fr <- content$output[[1]]$status
+  if (is.null(fr) && identical(content[["object"]], "response")) {
+    has_call <- FALSE
+    for (item in content[["output"]]) {
+      if (identical(item[["type"]], "function_call")) has_call <- TRUE
+      if (identical(item[["type"]], "refusal")) return("filter")
+      if (identical(item[["type"]], "message") && is.list(item[["content"]])) {
+        for (block in item[["content"]]) if (identical(block[["type"]], "refusal")) return("filter")
+      }
     }
-    if (is.null(fr) && !is.null(content$status)) {
-      fr <- content$status
+    fr <- content[["status"]]
+    if (identical(fr, "incomplete")) {
+      fr <- content[["incomplete_details"]][["reason"]] %||% "other"
+      if (identical(fr, "max_output_tokens")) return("length")
+    } else if (has_call) {
+      return("tool")
     }
   }
 
-  if (is.null(fr) && !is.null(content$candidates) && length(content$candidates) >= 1) {
-    fr <- content$candidates[[1]]$finishReason
+  blocked <- content[["promptFeedback"]][["blockReason"]]
+  if (is.character(blocked) && nzchar(blocked) && blocked != "BLOCK_REASON_UNSPECIFIED")
+    return("filter")
+  if (is.null(fr) && length(content[["candidates"]])) {
+    fr <- content[["candidates"]][[1]][["finishReason"]]
   }
-  if (is.null(fr) && !is.null(content$stop_reason)) {
-    fr <- content$stop_reason
+  if (is.null(fr) && !is.null(content[["stop_reason"]])) {
+    fr <- content[["stop_reason"]]
   }
 
   fr <- tolower(as.character(fr %||% ""))
@@ -257,108 +378,110 @@ print.llmr_response <- function(x, ...) {
   "other"
 }
 
-#' Extract a response id if present
-#' @keywords internal
-#' @noRd
 .response_id_from <- function(content) {
-  # OpenAI/Groq
-  if (!is.null(content$id)) return(as.character(content$id))
-  # Gemini
-  if (!is.null(content$responseId)) return(as.character(content$responseId))
-  NA_character_
+  as.character(content[["id"]] %||% content[["responseId"]] %||% NA_character_)
 }
 
-#' Extract provider reasoning token counts if present
-#' @keywords internal
-#' @noRd
-.reasoning_tokens_from <- function(content) {
-  # OpenAI Chat Completions
-  rt <- tryCatch(
-    content$usage$completion_tokens_details$reasoning_tokens,
-    error = function(e) NA_integer_
-  )
-  if (!is.null(rt) && !is.na(rt)) return(as.integer(rt))
-
-  # OpenAI Responses API
-  rt2 <- tryCatch(
-    content$usage$output_tokens_details$reasoning_tokens,
-    error = function(e) NA_integer_
-  )
-  if (!is.null(rt2) && !is.na(rt2)) return(as.integer(rt2))
-
-  # Gemini
-  rt3 <- tryCatch(content$usageMetadata$thoughtsTokenCount, error = function(e) NA_integer_)
-  if (!is.null(rt3) && !is.na(rt3)) return(as.integer(rt3))
-  NA_integer_
-}
-
-#' Extract cached prompt-token counts if present
-#' @keywords internal
-#' @noRd
-.cached_tokens_from <- function(content) {
-  grab <- function(x) {
-    if (is.null(x)) return(NULL)
-    v <- suppressWarnings(as.integer(x))
-    if (length(v) == 1L && !is.na(v)) v else NULL
+.token_counts <- function(j) {
+  if (!is.null(j) && !is.list(j)) stop("Expected a response object.", call. = FALSE)
+  u <- j[["usage"]]
+  if (!is.null(u)) {
+    if (!is.list(u)) stop("Expected an object in usage.", call. = FALSE)
+    # Exact names keep token detail objects out of a missing count.
+    sent <- u[["prompt_tokens"]] %||% u[["input_tokens"]]
+    rec <- u[["completion_tokens"]] %||% u[["output_tokens"]]
+    if (!is.null(sent) || !is.null(rec))
+      return(list(sent = sent %||% NA_integer_, rec = rec %||% NA_integer_))
   }
-  # OpenAI Chat Completions / OpenAI-compatible providers
-  v <- grab(tryCatch(content$usage$prompt_tokens_details$cached_tokens, error = function(e) NULL))
-  if (!is.null(v)) return(v)
-  # OpenAI Responses API
-  v <- grab(tryCatch(content$usage$input_tokens_details$cached_tokens, error = function(e) NULL))
-  if (!is.null(v)) return(v)
-  # Anthropic
-  v <- grab(tryCatch(content$usage$cache_read_input_tokens, error = function(e) NULL))
-  if (!is.null(v)) return(v)
-  # DeepSeek reports prompt_cache_hit_tokens at the top level of usage
-  v <- grab(tryCatch(content$usage$prompt_cache_hit_tokens, error = function(e) NULL))
-  if (!is.null(v)) return(v)
-  # Gemini
-  v <- grab(tryCatch(content$usageMetadata$cachedContentTokenCount, error = function(e) NULL))
-  if (!is.null(v)) return(v)
-  NA_integer_
+  m <- j[["usageMetadata"]]
+  if (!is.null(m)) {
+    if (!is.list(m)) stop("Expected an object in usageMetadata.", call. = FALSE)
+    # Gemini omits zero counts only in complete records.
+    if (!is.null(m[["promptTokenCount"]]) || !is.null(m[["candidatesTokenCount"]])) {
+      absent <- if (is.null(m[["totalTokenCount"]])) NA_integer_ else 0L
+      sent <- .llmr_integer_count(m[["promptTokenCount"]] %||% absent)
+      tools <- .llmr_integer_count(m[["toolUsePromptTokenCount"]] %||% 0L)
+      return(list(sent = sent + tools, rec = m[["candidatesTokenCount"]] %||% absent))
+    }
+  }
+  list(sent = NA_integer_, rec = NA_integer_)
 }
 
-#' Extract the served model identifier if the provider echoes one
-#' @keywords internal
-#' @noRd
-.model_version_from <- function(content) {
-  mv <- content$model %||% content$modelVersion %||% NULL
-  if (!is.null(mv) && is.character(mv) && nzchar(mv[1])) return(mv[1])
-  # OpenAI chat completions also carry a backend fingerprint
-  fp <- content$system_fingerprint %||% NULL
-  if (!is.null(fp) && is.character(fp) && nzchar(fp[1])) return(fp[1])
+# A provider total can include reasoning that the visible output omits.
+.llmr_usage <- function(content) {
+  counts <- .token_counts(content)
+  total <- content[["usage"]][["total_tokens"]] %||% content[["usageMetadata"]][["totalTokenCount"]]
+  .llmr_token_usage(counts$sent, counts$rec, total,
+                    .reasoning_tokens_from(content), .cached_tokens_from(content))
+}
+
+.llmr_token_usage <- function(sent, rec, total = NULL, reasoning = NULL, cached = NULL) {
+  sent <- .llmr_integer_count(sent)
+  rec <- .llmr_integer_count(rec)
+  total <- .llmr_integer_count(total)
+  if (is.na(total)) total <- sent + rec
+  list(sent = sent, rec = rec, total = total,
+       reasoning = .llmr_integer_count(reasoning), cached = .llmr_integer_count(cached))
+}
+
+.llmr_integer_count <- function(x, what = "token") {
+  if (is.null(x) || identical(x, NA)) return(NA_integer_)
+  if (!is.numeric(x) || length(x) != 1L || is.nan(x) || is.infinite(x))
+    stop("Expected a single number for a ", what, " count.", call. = FALSE)
+  as.integer(x)
+}
+
+# A gateway may supply a scalar in place of a details object.
+.llmr_detail_count <- function(details, field) {
+  if (is.list(details)) details[[field]]
+}
+
+.reasoning_tokens_from <- function(content) {
+  u <- content[["usage"]]
+  .llmr_detail_count(u[["completion_tokens_details"]], "reasoning_tokens") %||%
+    .llmr_detail_count(u[["output_tokens_details"]], "reasoning_tokens") %||%
+    content[["usageMetadata"]][["thoughtsTokenCount"]]
+}
+
+.cached_tokens_from <- function(content) {
+  u <- content[["usage"]]
+  .llmr_detail_count(u[["prompt_tokens_details"]], "cached_tokens") %||%
+    .llmr_detail_count(u[["input_tokens_details"]], "cached_tokens") %||%
+    u[["cache_read_input_tokens"]] %||% u[["prompt_cache_hit_tokens"]] %||%
+    content[["usageMetadata"]][["cachedContentTokenCount"]]
+}
+
+.model_version_from <- function(content, fingerprint = TRUE) {
+  mv <- content[["model"]] %||% content[["modelVersion"]]
+  if (is.character(mv) && length(mv) == 1L && nzchar(mv)) return(mv)
+  # A backend fingerprint identifies a deployment, not a served model.
+  if (!fingerprint) return(NA_character_)
+  fp <- content[["system_fingerprint"]]
+  if (is.character(fp) && length(fp) == 1L && nzchar(fp)) return(fp)
   NA_character_
 }
 
-#' Extract separately-returned reasoning text if present
-#'
-#' Providers differ: Anthropic returns `thinking` content blocks, Gemini marks
-#' parts with `thought = TRUE` (when `include_thoughts` is requested), and
-#' DeepSeek-style reasoners return `reasoning_content` next to `content`.
-#' @keywords internal
-#' @noRd
 .thinking_from <- function(content) {
-  # Anthropic: content blocks of type "thinking"
-  if (!is.null(content$content) && is.list(content$content)) {
-    th <- vapply(content$content, function(b) {
-      if (identical(b$type, "thinking") && is.character(b$thinking)) b$thinking else ""
+  if (is.list(content[["content"]])) {
+    th <- vapply(content[["content"]], function(b) {
+      if (identical(b[["type"]], "thinking") && is.character(b[["thinking"]])) b[["thinking"]] else ""
     }, character(1))
     th <- th[nzchar(th)]
     if (length(th)) return(paste(th, collapse = "\n"))
   }
   # OpenAI-compatible reasoners (DeepSeek, some Groq/Together models)
-  if (!is.null(content$choices) && length(content$choices) >= 1) {
-    rc <- content$choices[[1]]$message$reasoning_content %||%
-          content$choices[[1]]$message$reasoning %||% NULL
+  if (length(content[["choices"]])) {
+    msg <- content[["choices"]][[1]][["message"]]
+    rc <- msg[["reasoning_content"]] %||% msg[["reasoning"]] %||% msg[["thinking"]]
     if (!is.null(rc) && is.character(rc) && nzchar(rc[1])) return(rc[1])
   }
-  # Gemini: parts flagged as thoughts
-  if (!is.null(content$candidates) && length(content$candidates) >= 1) {
-    parts <- tryCatch(content$candidates[[1]]$content$parts, error = function(e) NULL)
+  msg <- content[["message"]]
+  if (is.list(msg) && is.character(msg[["thinking"]])) return(msg[["thinking"]][1])
+  if (length(content[["candidates"]])) {
+    parts <- tryCatch(content[["candidates"]][[1]][["content"]][["parts"]], error = function(e) NULL)
     if (is.list(parts) && length(parts)) {
       th <- vapply(parts, function(p) {
-        if (isTRUE(p$thought) && is.character(p$text)) p$text else ""
+        if (isTRUE(p[["thought"]]) && is.character(p[["text"]])) p[["text"]] else ""
       }, character(1))
       th <- th[nzchar(th)]
       if (length(th)) return(paste(th, collapse = "\n"))
